@@ -1,18 +1,29 @@
 use std::sync::Arc;
-use winit::window::{CursorGrabMode, Window};
 
 use crate::{CanvasBuilder, CanvasFrame, FrameBuffer, RenderAttachment, context::GpuContext};
 
-/// The width and height of the `Canvas`
+/// Represents types that can control the application window. 
+/// 
+/// This is used by the `Canvas` to allow it to be agnostic of the windowing system.
+pub trait WindowController {
+    /// Returns the dimensions of the window in pixels
+    fn dimensions(&self) -> SurfaceDimensions;
+    /// Set the window cursor lock status
+    fn set_cursor_lock(&self, lock: bool);
+    /// Request the window to trigger a redraw event
+    fn request_redraw(&self);
+}
+
+/// The width and height of the rendering surface in pixels.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
-pub struct CanvasDimensions {
+pub struct SurfaceDimensions {
     pub width: u32,
     pub height: u32
 }
 
 /// Represents the window and rendering surface
 pub struct Canvas {
-    pub(crate) window: Arc<Window>,
+    pub(crate) window: Arc<dyn WindowController>,
     pub frame_buffer: FrameBuffer,
 
     is_cursor_locked: bool,
@@ -27,7 +38,7 @@ impl Canvas {
     }
 
     /// Creates a new canvas given a winit `Window` and `FrameBuffer`
-    pub(crate) fn new(window: Arc<Window>, frame_buffer: FrameBuffer) -> Self {
+    pub(crate) fn new(window: Arc<dyn WindowController>, frame_buffer: FrameBuffer) -> Self {
         Self {
             window,
             frame_buffer,
@@ -51,18 +62,8 @@ impl Canvas {
 
     /// Set the window cursor lock status
     pub fn set_cursor_lock(&mut self, lock: bool) {
-        if lock {
-            if self.window.set_cursor_grab(CursorGrabMode::Locked).is_ok() 
-                || self.window.set_cursor_grab(CursorGrabMode::Confined).is_ok()
-            {
-                self.window.set_cursor_visible(false);
-                self.is_cursor_locked = true;
-            }
-        } else {
-            let _ = self.window.set_cursor_grab(CursorGrabMode::None);
-            self.window.set_cursor_visible(true);
-            self.is_cursor_locked = false;
-        }
+        self.window.set_cursor_lock(lock);
+        self.is_cursor_locked = lock;
     }
 
     /// Retrieve the next canvas frame. This increments the frame counter.
@@ -111,7 +112,7 @@ impl Canvas {
     }
 
     /// Returns the current dimensions of the canvas in pixels
-    pub fn dimensions(&self) -> CanvasDimensions {
+    pub fn dimensions(&self) -> SurfaceDimensions {
         self.frame_buffer.surface_dimensions()
     }
 

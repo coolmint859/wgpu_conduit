@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{ColorAttachment, DepthAttachment, DepthLoadOp, canvas::{CanvasDimensions, RenderAttachment, RenderAttachmentRecord, SurfaceHandle}};
+use crate::{ColorAttachment, DepthAttachment, DepthLoadOp, canvas::{SurfaceDimensions, RenderAttachment, RenderAttachmentRecord, SurfaceHandle}};
 
 /// The current rendering frame.
 pub struct CanvasFrame<'a> {
@@ -11,7 +11,7 @@ pub struct CanvasFrame<'a> {
     /// The current frame number
     pub(crate) number: u32,
     /// the width/height of the `Canvas`
-    pub(crate) dimensions: CanvasDimensions
+    pub(crate) dimensions: SurfaceDimensions
 }
 
 impl<'a> CanvasFrame<'a> {
@@ -26,7 +26,7 @@ impl<'a> CanvasFrame<'a> {
     }
 
     /// Returns the dimensions of the `CanvasFrame`
-    pub fn dimensions(&self) -> CanvasDimensions {
+    pub fn dimensions(&self) -> SurfaceDimensions {
         self.dimensions
     }
 

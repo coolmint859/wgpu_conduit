@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{GpuContext, canvas::{CanvasDimensions, RenderAttachment, RenderAttachmentRecord}};
+use crate::{GpuContext, canvas::{SurfaceDimensions, RenderAttachment, RenderAttachmentRecord}};
 
 /// The current surface texture on the swapchain, as well as it's view.
 pub struct SurfaceHandle {
@@ -50,8 +50,8 @@ impl FrameBuffer {
     }
 
     /// Returns the dimensions of the surface texture.
-    pub fn surface_dimensions(&self) -> CanvasDimensions {
-        CanvasDimensions { 
+    pub fn surface_dimensions(&self) -> SurfaceDimensions {
+        SurfaceDimensions { 
             width: self.config.width, 
             height: self.config.height 
         }

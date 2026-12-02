@@ -9,9 +9,20 @@ readme = "README.md"
 keywords = ["wgpu", "webgpu", "rendering", "graphics", "gpu"]
 categories = ["rendering", "game-development", "graphics"]
 
+[features]
+default = []
+winit = ["dep:winit"]
+
+[[example]]
+name = "triangle"
+required-features = ["winit"]
+
+[[example]]
+name = "cube"
+required-features = ["winit"]
 
 [dependencies]
-winit = "0.30"
+winit = { version = "0.30", optional = true }
 wgpu = "28.0"
 tokio = { version = "1", features = ["full"] }
 bytemuck = { version = "1.24", features = [ "derive" ] }

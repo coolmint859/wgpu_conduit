@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Instant};
+use std::time::Instant;
 
 use wgpu_conduit::{Canvas, DepthLoadOp, DrawCommand, GpuContext, MultiBufferExecutor, StandardDepth};
 use winit::{application::ApplicationHandler, dpi::{PhysicalSize, Size}, event::WindowEvent, event_loop::{ActiveEventLoop, ControlFlow, EventLoop}, keyboard::{KeyCode, PhysicalKey}, window::{WindowAttributes, WindowId}};
@@ -65,9 +65,7 @@ impl ApplicationHandler for App {
                 width: 1000, height: 1000,
             }));
 
-        let window = Arc::new(
-            event_loop.create_window(window_attrs).unwrap()
-        );
+        let window = event_loop.create_window(window_attrs).unwrap();
 
         let context = GpuContext::builder()
             .with_backend(wgpu::Backends::DX12)

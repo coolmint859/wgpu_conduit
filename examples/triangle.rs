@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use wgpu_conduit::{Canvas, DrawCommand, MultiBufferExecutor, PipelineBlueprint, ShaderProgram, blueprints::{BufferBlueprint, BufferSource, VertexBufferLayout, VertexLayout}, context::{BufferId, GpuContext, PipelineId}, execution::IndexedDraw};
 use winit::{application::ApplicationHandler, dpi::{PhysicalSize, Size}, event::WindowEvent, event_loop::{ActiveEventLoop, ControlFlow, EventLoop}, window::{WindowAttributes, WindowId}};
 
@@ -115,7 +113,7 @@ impl ApplicationHandler for App {
             .with_inner_size(window_dims)
             .with_title("Hello, Triangle!");
 
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
+        let window = event_loop.create_window(window_attrs).unwrap();
 
         let context = GpuContext::builder()
             .with_backend(wgpu::Backends::DX12)

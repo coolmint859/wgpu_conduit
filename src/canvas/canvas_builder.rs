@@ -1,41 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
-
-use crate::{GpuContext, WindowController, canvas::{Canvas, FrameBuffer, RenderAttachment, RenderAttachmentConfig, RenderAttachmentRecord}};
-
-#[cfg(feature = "winit")]
-/// Allows using a winit `Window` as a `WindowController` for the `Canvas`. 
-/// 
-/// This is implemented by default when the "winit" feature is enabled.
-pub mod win_controller_winit {
-    use winit::window::{Window, CursorGrabMode};
-    use crate::WindowController;
-
-    impl WindowController for Window {
-        fn dimensions(&self) -> crate::canvas::SurfaceDimensions {
-            let size = self.inner_size();
-            crate::canvas::SurfaceDimensions { width: size.width, height: size.height }
-        }
-
-        fn set_cursor_lock(&self, lock: bool) {
-            if lock {
-                if self.set_cursor_grab(CursorGrabMode::Locked).is_ok() 
-                    || self.set_cursor_grab(CursorGrabMode::Confined).is_ok()
-                {
-                    self.set_cursor_visible(false);
-                }
-            } else {
-                let _ = self.set_cursor_grab(CursorGrabMode::None);
-                self.set_cursor_visible(true);
-            }   
-        }
-
-        fn request_redraw(&self) {
-            self.request_redraw();
-        }
-    }
-}
+use crate::{GpuContext, SurfaceTarget, canvas::{Canvas, FrameBuffer, RenderAttachment, RenderAttachmentConfig, RenderAttachmentRecord}};
 
 /// Helper struct to generate new rendering canvases.
 pub struct CanvasBuilder {
@@ -71,16 +36,17 @@ impl CanvasBuilder {
         self
     }
 
-    /// Initialize the `Canvas` with the provided `window`. Returns a ready-to-use `Canvas` instance.
+    /// Initialize the `Canvas` with the provided `render_surf`. Returns a ready-to-use `Canvas` instance.
     /// 
-    /// The `Canvas` is forever joined with the `window` when this method is called. That is, rendering with this canvas will be presented to that window. 
-    pub fn init<W>(self, window: Arc<W>, context: &GpuContext) -> Result<Canvas, wgpu::CreateSurfaceError> 
+    /// The `Canvas` is forever joined with `render_surf` when this method is called. That is, rendering with this canvas will be presented to that surface. 
+    pub fn init<W>(self, surface: W, context: &GpuContext) -> Result<Canvas, wgpu::CreateSurfaceError> 
     where 
-        W: WindowController + HasDisplayHandle + HasWindowHandle + Send + Sync + 'static
+        W: SurfaceTarget + Send + Sync + 'static
     {
-        let size = window.dimensions();
+        let surface_target = Arc::new(surface);
+        let size = surface_target.dimensions();
         
-        let surface = context.gpu.instance.create_surface(window.clone())?;
+        let surface = context.gpu.instance.create_surface(surface_target.clone())?;
         let surface_caps = surface.get_capabilities(&context.gpu.adapter);
 
         let config = wgpu::SurfaceConfiguration {
@@ -113,6 +79,6 @@ impl CanvasBuilder {
             attachments 
         };
 
-        Ok(Canvas::new(window, frame_buffer))
+        Ok(Canvas::new(surface_target, frame_buffer))
     }
 }

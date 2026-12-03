@@ -1,16 +1,23 @@
 use std::sync::Arc;
 
+use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
+
 use crate::{CanvasBuilder, CanvasFrame, FrameBuffer, RenderAttachment, context::GpuContext};
 
-/// Represents types that can control the application window. 
+/// Represents types that can be used as a rendering surface and target for `wgpu::Surface`.
 /// 
 /// This is used by the `Canvas` to allow it to be agnostic of the windowing system.
-pub trait WindowController {
-    /// Returns the dimensions of the window in pixels
+/// It also allows headless mode to be used without requiring a windowing system to be present.
+/// 
+/// Note that creating a `Canvas` requires a `SurfaceTarget` to be provided, which is then used to create a `wgpu::Surface` for rendering. 
+/// 
+/// You can use a `winit::Window` as a `SurfaceTarget` when the `winit` feature is enabled.
+pub trait SurfaceTarget: HasDisplayHandle + HasWindowHandle {
+    /// Returns the dimensions of the rendering surface in pixels
     fn dimensions(&self) -> SurfaceDimensions;
-    /// Set the window cursor lock status
+    /// Locks/Unlocks the cursor relative to the rendering surface.
     fn set_cursor_lock(&self, lock: bool);
-    /// Request the window to trigger a redraw event
+    /// Request the rendering surface to emit a redraw event to the application.
     fn request_redraw(&self);
 }
 
@@ -23,7 +30,7 @@ pub struct SurfaceDimensions {
 
 /// Represents the window and rendering surface
 pub struct Canvas {
-    pub(crate) window: Arc<dyn WindowController>,
+    pub(crate) surface_target: Arc<dyn SurfaceTarget>,
     pub frame_buffer: FrameBuffer,
 
     is_cursor_locked: bool,
@@ -38,9 +45,9 @@ impl Canvas {
     }
 
     /// Creates a new canvas given a winit `Window` and `FrameBuffer`
-    pub(crate) fn new(window: Arc<dyn WindowController>, frame_buffer: FrameBuffer) -> Self {
+    pub(crate) fn new(surface_target: Arc<dyn SurfaceTarget>, frame_buffer: FrameBuffer) -> Self {
         Self {
-            window,
+            surface_target,
             frame_buffer,
             is_cursor_locked: false,
             is_focused: false,
@@ -62,7 +69,7 @@ impl Canvas {
 
     /// Set the window cursor lock status
     pub fn set_cursor_lock(&mut self, lock: bool) {
-        self.window.set_cursor_lock(lock);
+        self.surface_target.set_cursor_lock(lock);
         self.is_cursor_locked = lock;
     }
 
@@ -148,7 +155,7 @@ impl Canvas {
     
     /// request the window to trigger a redraw event
     pub fn request_redraw(&self) {
-        self.window.request_redraw();
+        self.surface_target.request_redraw();
     }
 
     /// Set the canvas to be in the focused state

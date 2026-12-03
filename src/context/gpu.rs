@@ -1,8 +1,8 @@
-use std::{borrow::Cow, println};
+use std::{borrow::Cow, cell::RefCell, collections::HashSet, println};
 
 use wgpu::util::DeviceExt;
 
-use crate::{blueprints::*, context::BindGroupLayoutHandle, pip_registry::ShaderHandle};
+use crate::{BindGroupId, blueprints::*, context::BindGroupLayoutHandle};
 
 /// The dependencies of a bind group
 pub struct BindGroupDependencies {
@@ -18,12 +18,21 @@ pub struct ResolvedEntry {
 
 /// The raw binding target for use in a `wgpu::BindGroup`
 pub enum ResolvedTarget {
-    Buffer(wgpu::Buffer),
+    Buffer(BufferHandle),
     Texture(TextureHandle),
-    Sampler(wgpu::Sampler),
+    Sampler(SamplerHandle),
 }
 
 impl ResolvedTarget {
+    /// Add a dependent bind group to the binding target
+    pub fn add_dependent(&mut self, dep: BindGroupId) {
+        match self {
+            ResolvedTarget::Buffer(buf) => buf.dependents.borrow_mut().insert(dep),
+            ResolvedTarget::Texture(tex) => tex.dependents.borrow_mut().insert(dep),
+            ResolvedTarget::Sampler(samp) => samp.dependents.borrow_mut().insert(dep),
+        };
+    }
+
     /// Converts `self` into a `wgpu::BindingResource`
     pub fn to_wgpu_binding(&self) -> wgpu::BindingResource<'_> {
         match self {
@@ -148,7 +157,12 @@ impl GpuHandle {
 
         println!("[GpuContext] Created new texture with label '{}'", blueprint.label);
 
-        Ok(TextureHandle { texture, view, extent })
+        Ok(TextureHandle { 
+            inner: texture, 
+            view, 
+            extent, 
+            dependents: RefCell::new(HashSet::new()) 
+        })
     }
 
     /// Create a new sampler from the given configuration builder

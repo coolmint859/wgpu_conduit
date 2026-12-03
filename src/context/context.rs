@@ -1,3 +1,5 @@
+use std::{cell::RefCell, collections::HashSet};
+
 use async_store::{ResourceHandler, Task, TaskConfig};
 
 use crate::{gpu::GpuHandle, context::*, blueprints::*};
@@ -13,9 +15,9 @@ pub trait GpuResource {
 
 /// The low level gpu resources (Buffers, Textures and Samplers)
 pub(crate) struct GpuResources {
-    pub(crate) buffers: ResourceHandler<BufferId, wgpu::Buffer, String>,
+    pub(crate) buffers: ResourceHandler<BufferId, BufferHandle, String>,
     pub(crate) textures: ResourceHandler<TextureId, TextureHandle, String>,
-    pub(crate) samplers: ResourceHandler<SamplerId, wgpu::Sampler, String>
+    pub(crate) samplers: ResourceHandler<SamplerId, SamplerHandle, String>
 }
 
 impl GpuResources {
@@ -27,23 +29,55 @@ impl GpuResources {
         }
     }
 
+    /// Removes a bind group from the set of dependents tied to the `target` id.
+    pub fn remove_dependent(&self, target: &BindingTarget, bg_id: &BindGroupId) {
+        match target {
+            BindingTarget::Buffer(id) => {
+                if let Some(buf) = self.buffers.get(id) {
+                    buf.dependents.borrow_mut().remove(bg_id);
+                }
+            }
+            BindingTarget::Texture(id) => {
+                if let Some(tex) = self.textures.get(id) {
+                    tex.dependents.borrow_mut().remove(bg_id);
+                }
+            }
+            BindingTarget::Sampler(id) => {
+                if let Some(samp) = self.samplers.get(id) {
+                    samp.dependents.borrow_mut().remove(bg_id);
+                }
+            }
+        }
+    }
+
     /// Remove a texture from the context. This also destroys the underlying wgpu texture and view.
-    pub fn remove_texture(&mut self, id: &TextureId) {
+    pub fn remove_texture(&mut self, id: &TextureId, bgs: &mut BindGroupRegistry) {
         if let Some(tex) = self.textures.get(id) {
-            tex.texture.destroy();
+            for bg_id in tex.dependents.borrow().iter() {
+                bgs.remove_bg(bg_id);
+            }
+            tex.inner.destroy();
         }
         self.textures.remove(id);
     }
 
     /// Remove a sampler from the context.
-    pub fn remove_sampler(&mut self, id: &SamplerId) {
+    pub fn remove_sampler(&mut self, id: &SamplerId, bgs: &mut BindGroupRegistry) {
+        if let Some(samp) = self.samplers.get(id) {
+            for bg_id in samp.dependents.borrow().iter() {
+                bgs.remove_bg(bg_id);
+            }
+        }
         self.samplers.remove(id);
     }
 
     /// Remove a buffer from the context. This also destroys the underlying wgpu buffer.
-    pub fn remove_buffer(&mut self, id: &BufferId) {
+    pub fn remove_buffer(&mut self, id: &BufferId, bgs: &mut BindGroupRegistry) {
         if let Some(buf) = self.buffers.get(id) {
-            buf.destroy();
+            for bg_id in buf.dependents.borrow().iter() {
+                bgs.remove_bg(bg_id);
+            }
+            buf.inner.destroy();
         }
         self.buffers.remove(id);
     }
@@ -120,6 +154,10 @@ impl GpuContext {
         let gpu = self.gpu.clone();
         let buffer_task = Task::io_bound( task_config, async move {
             gpu.create_buffer(blueprint, source)
+                .map(|buffer| BufferHandle { 
+                    inner: buffer, 
+                    dependents: RefCell::new(HashSet::new()) 
+                })
         });
 
         self.resources.buffers.request(id, buffer_task);
@@ -178,6 +216,10 @@ impl GpuContext {
         let gpu = self.gpu.clone();
         let sampler_task = Task::io_bound(task_config, async move {
             gpu.create_sampler(blueprint)
+                .map(|sampler| SamplerHandle { 
+                    inner: sampler, 
+                    dependents: RefCell::new(HashSet::new())
+                })
         });
 
         self.resources.samplers.request(id, sampler_task);
@@ -246,24 +288,21 @@ impl GpuContext {
     /// 
     /// This also invalidates and removes any dependent bind group.
     pub fn remove_buffer(&mut self, id: &BufferId) {
-        self.bg_registry.remove_with_matching_buffer(id);
-        self.resources.remove_buffer(id);
+        self.resources.remove_buffer(id, &mut self.bg_registry);
     }
 
     /// Remove a texture from the context. 
     /// 
     /// This also invalidates and removes any dependent bind group.
     pub fn remove_texture(&mut self, id: &TextureId) {
-        self.bg_registry.remove_with_matching_texture(id);
-        self.resources.remove_texture(id);
+        self.resources.remove_texture(id, &mut self.bg_registry);
     }
 
     /// Remove a sampler from the context. 
     /// 
     /// This also invalidates and removes any dependent bind group.
     pub fn remove_sampler(&mut self, id: &SamplerId) {
-        self.bg_registry.remove_with_matching_sampler(id);
-        self.resources.remove_sampler(id);
+        self.resources.remove_sampler(id, &mut self.bg_registry);
     }
 
     /// Remove a shader from the context.
@@ -278,6 +317,11 @@ impl GpuContext {
     /// This decrements the associated bind group layout's reference count. If this was the last resource that used the layout,
     /// (i.e. no other pipeline or bind group references it), then the layout is also removed.
     pub fn remove_bind_group(&mut self, bg_id: &BindGroupId) {
+        if let Some(targets) = self.bg_registry.get_bg_targets(bg_id) {
+            for target in targets {
+                self.resources.remove_dependent(target, bg_id);
+            }
+        }
         self.bg_registry.remove_bg(bg_id);
     }
 
@@ -293,7 +337,7 @@ impl GpuContext {
     }
     
     /// Returns the raw wgpu buffer associated with the provided id, if available.
-    pub fn get_buffer(&self, buf_id: &BufferId) -> Option<&wgpu::Buffer> {
+    pub fn get_buffer(&self, buf_id: &BufferId) -> Option<&BufferHandle> {
         self.resources.buffers.get(buf_id)
     }
 
@@ -308,7 +352,7 @@ impl GpuContext {
     }
 
     /// Returns the raw wgpu sampler associated with the provided id, if available.
-    pub fn get_sampler(&self, samp_id: &SamplerId) -> Option<&wgpu::Sampler> {
+    pub fn get_sampler(&self, samp_id: &SamplerId) -> Option<&SamplerHandle> {
         self.resources.samplers.get(samp_id)
     }
 
@@ -316,8 +360,6 @@ impl GpuContext {
     /// 
     /// You can call this prior to rendering to speed up initial gameplay frames, but note that it will only work if
     /// the dependent resources are ready at the time of calling.
-    ///
-    /// Note that any changes to underlying resources will invalidate the bind group, triggering revalidation on the next usage.
     pub fn get_bind_group(&self, bg_id: &BindGroupId) -> Option<BindGroupHandle> {
         self.bg_registry.get_bindgroup(bg_id, &self.resources)
     }
@@ -326,8 +368,6 @@ impl GpuContext {
     /// 
     /// You can call this prior to rendering to speed up initial gameplay frames, but note that it will only work if
     /// the dependent resources are ready at the time of calling.
-    /// 
-    /// Note that any changes to underlying resources will invalidate the pipeline, triggering revalidation on the next usage.
     pub fn get_pipeline(&self, pip_id: &PipelineId) -> Option<&PipelineHandle> {
         self.pip_registry.get_pipeline(pip_id, &self.bg_registry)
     }
@@ -362,27 +402,32 @@ impl GpuContext {
         self.pip_registry.is_pipeline_requested(pip_id)
     }
 
-    /// Returns `true` if a buffer mapped to `buf_id` exists and is ready for use, `false` otherwise.
+    /// Returns `true` if a buffer mapped to `id` exists and is ready for use, `false` otherwise.
     pub fn is_buffer_ready(&self, id: &BufferId) -> bool {
         self.resources.buffers.is_ready(id)
     }
 
-    /// Returns `true` if a texture mapped to `tex_id` exists and is ready for use, `false` otherwise.
+    /// Returns `true` if a texture mapped to `id` exists and is ready for use, `false` otherwise.
     pub fn is_texture_ready(&self, id: &TextureId) -> bool {
         self.resources.textures.is_ready(id)
     }
 
-    /// Returns `true` if a sampler mapped to `samp_id` exists and is ready for use, `false` otherwise.
+    /// Returns `true` if a sampler mapped to `id` exists and is ready for use, `false` otherwise.
     pub fn is_sampler_ready(&self, id: &SamplerId) -> bool {
         self.resources.samplers.is_ready(id)
     }
 
-    /// Returns `true` if a bind group mapped to `bg_id` exists and is ready for use, `false` otherwise.
+    /// Returns `true` if a bind group mapped to `d` exists and is ready for use, `false` otherwise.
     pub fn is_bindgroup_ready(&self, id: &BindGroupId) -> bool {
         self.bg_registry.get_bindgroup(id, &self.resources).is_some()
     }
 
-    /// Returns `true` if a pipeline mapped to `pip_id` exists and is ready for use, `false` otherwise.
+    /// Returns `true` if a shader mapped to `id` exists and is ready for use, `false' otherwise.
+    pub fn is_shader_ready(&self, id: &ShaderId) -> bool {
+        self.pip_registry.is_shader_ready(id)
+    }
+
+    /// Returns `true` if a pipeline mapped to `id` exists and is ready for use, `false` otherwise.
     pub fn is_pipeline_ready(&self, id: &PipelineId) -> bool {
         self.pip_registry.get_pipeline(id, &self.bg_registry).is_some()
     }

@@ -1,22 +1,7 @@
-use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, ops::Deref};
+use std::{cell::RefCell, collections::{HashMap, HashSet}};
 use async_store::{HoldPolicy, ResourceHandler, Task, TaskConfig};
 
 use crate::{context::*, blueprints::*};
-
-/// A handle to a shader module. 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShaderHandle {
-    pub module: wgpu::ShaderModule,
-    pub ref_count: Cell<usize>,
-}
-
-impl Deref for ShaderHandle {
-    type Target = wgpu::ShaderModule;
-
-    fn deref(&self) -> &Self::Target {
-        &self.module
-    }
-}
 
 /// Keeps track of and validates requests for render/compute pipelines
 pub(crate) struct PipelineRegistry {
@@ -63,8 +48,8 @@ impl PipelineRegistry {
         self.shader_handles.request(id.clone(), Task::io_bound(config, async move {
             gpu.create_shader_module(&shader_program)
                 .map(|module| ShaderHandle { 
-                    module, 
-                    ref_count: Cell::new(0) 
+                    inner: module, 
+                    dependents: RefCell::new(HashSet::new()),
                 })
         }));
 
@@ -94,14 +79,14 @@ impl PipelineRegistry {
             match blueprint {
                 Pipeline::Render(render_bp) => {
                     let v_shader = &render_bp.ty.vertex_shader;
-                    self.check_dec_shader(&v_shader.id);
+                    self.remove_shader_with_dependent(&v_shader.id, &pip_id);
 
                     if let Some(f_shader) = &render_bp.ty.fragment_shader {
-                        self.check_dec_shader(&f_shader.id);
+                        self.remove_shader_with_dependent(&f_shader.id, &pip_id);
                     }
                 }
                 Pipeline::Compute(compute_bp) => {
-                    self.check_dec_shader(&compute_bp.ty.shader.id);
+                    self.remove_shader_with_dependent(&compute_bp.ty.shader.id, &pip_id);
                 }
             }
         }
@@ -115,16 +100,16 @@ impl PipelineRegistry {
     /// 
     /// This also invalidates and removes all pipelines that used the shader.
     pub fn remove_shader(&mut self, shader_id: &ShaderId, bgs: &mut BindGroupRegistry) {
-        let mut invalid_pips = HashSet::new();
-        for (pip_id, pip_bp) in &self.pip_bps {
-            if pip_bp.contains_shader(shader_id) {
-                invalid_pips.insert(*pip_id);
+        if let Some(shader_handle) = self.shader_handles.remove(shader_id) {
+            for pip_id in shader_handle.dependents.into_inner() {
+                self.remove_pipeline(&pip_id, bgs);
             }
         }
+    }
 
-        for pip_id in &invalid_pips {
-            self.remove_pipeline(pip_id, bgs);
-        }
+    /// Returns `true` if the shader mapped to `id` is ready, `false` otherwise.
+    pub fn is_shader_ready(&self, id: &ShaderId) -> bool {
+        self.shader_handles.get(id).is_some()
     }
 
     /// Validates and returns a pipeline handle corresponding to the id if it passes
@@ -135,10 +120,10 @@ impl PipelineRegistry {
 
         match self.pip_bps.get(pip_id)? {
             Pipeline::Render(render_bp) => {
-                self.resolve_render_deps(render_bp, bgs)?;
+                self.resolve_render_deps(pip_id, render_bp, bgs)?;
             }
             Pipeline::Compute(compute_bp) => {
-                self.resolve_compute_deps(compute_bp, bgs)?;
+                self.resolve_compute_deps(pip_id, compute_bp, bgs)?;
             }
         }
 
@@ -166,7 +151,7 @@ impl PipelineRegistry {
     ) {
         match &blueprint {
             Pipeline::Render(render_bp) => {
-                if let Some(deps) = self.resolve_render_deps(render_bp, bgs) {
+                if let Some(deps) = self.resolve_render_deps(pip_id, render_bp, bgs) {
                     self.pip_bps.insert(*pip_id, blueprint.clone());
                     for layout_id in render_bp.bg_layouts.iter() {
                         bgs.check_inc_bgl(layout_id);
@@ -187,7 +172,7 @@ impl PipelineRegistry {
                 }
             }
             Pipeline::Compute(compute_bp) => {
-                if let Some(deps) = self.resolve_compute_deps(compute_bp, bgs) {
+                if let Some(deps) = self.resolve_compute_deps(pip_id, compute_bp, bgs) {
                     self.pip_bps.insert(*pip_id, blueprint.clone());
                     for layout_id in compute_bp.bg_layouts.iter() {
                         bgs.check_inc_bgl(layout_id);
@@ -210,25 +195,22 @@ impl PipelineRegistry {
         }
     }
 
-    /// Decrements the reference count of a shader. 
+    /// Removes the pipeline as a dependent of a shader.
     /// 
-    /// If the reference count reaches zero, this removes it from the registry.
-    fn check_dec_shader(&mut self, shader_id: &ShaderId) {
+    /// If the dependent count reaches zero, the shader is removed from the registry.
+    fn remove_shader_with_dependent(&mut self, shader_id: &ShaderId, pip_id: &PipelineId) {
         if let Some(shader_handle) = self.shader_handles.get(shader_id) {
-            let new_count = shader_handle.ref_count.get() - 1;
-            shader_handle.ref_count.set(new_count);
-
-            if new_count == 0 {
+            shader_handle.dependents.borrow_mut().remove(pip_id);
+            if shader_handle.dependents.borrow().is_empty() {
                 self.shader_handles.remove(shader_id);
             }
         }
     }
 
-    /// Clone a shader handle and increment its reference count.
-    fn clone_shader_handle(&self, shader_id: &ShaderId) -> Option<ShaderHandle> {
+    /// Adds a pipeline to the dependent set of a shader, then returns a clone of the shader handle.
+    fn clone_shader_handle(&self, shader_id: &ShaderId, pip_id: &PipelineId) -> Option<ShaderHandle> {
         self.shader_handles.get(shader_id).map(|handle| {
-            let new_count = handle.ref_count.get() + 1;
-            handle.ref_count.set(new_count);
+            handle.dependents.borrow_mut().insert(*pip_id);
             handle.clone()
         })
     }
@@ -236,11 +218,11 @@ impl PipelineRegistry {
     /// Resolves the dependencies of a render pipeline given it's `blueprint` and a `BindGroupRegistry`
     ///
     /// Returns `None` if at least one dependency doesn't resolve.
-    fn resolve_render_deps(&self, blueprint: &PipelineBlueprint<Render>, bgs: &BindGroupRegistry) -> Option<RenderPipelineDependencies> {        
+    fn resolve_render_deps(&self, pip_id: &PipelineId, blueprint: &PipelineBlueprint<Render>, bgs: &BindGroupRegistry) -> Option<RenderPipelineDependencies> {        
         let layouts = self.resolve_layouts(&blueprint.bg_layouts, bgs)?;
 
         let v_shader = &blueprint.ty.vertex_shader;
-        let v_handle = self.clone_shader_handle(&v_shader.id)?;
+        let v_handle = self.clone_shader_handle(&v_shader.id, pip_id)?;
 
         let vertex_shader = ResolvedShaderProgram {
             handle: v_handle,
@@ -250,7 +232,7 @@ impl PipelineRegistry {
         let fragment_shader = blueprint.ty.fragment_shader
             .as_ref()
             .map_or(None, |f_shader| {
-                self.clone_shader_handle(&f_shader.id)
+                self.clone_shader_handle(&f_shader.id, pip_id)
                     .map(|frag_handle| ResolvedShaderProgram {
                         handle: frag_handle,
                         entry: f_shader.entry.clone()
@@ -267,12 +249,13 @@ impl PipelineRegistry {
     /// Resolves the dependencies of a compute pipeline given it's `blueprint` and a `BindGroupRegistry`.
     /// 
     /// Returns `None` if at least one dependency doesn't resolve.
-    fn resolve_compute_deps(&self, blueprint: &PipelineBlueprint<Compute>, bgs: &BindGroupRegistry) -> Option<ComputePipelineDependencies> {
+    fn resolve_compute_deps(&self, pip_id: &PipelineId,blueprint: &PipelineBlueprint<Compute>, bgs: &BindGroupRegistry) -> Option<ComputePipelineDependencies> {
         let layouts = self.resolve_layouts(&blueprint.bg_layouts, bgs)?;
 
         let compute_shader = &blueprint.ty.shader;
+        let shader_handle = self.clone_shader_handle(&compute_shader.id, pip_id)?;
         let shader = ResolvedShaderProgram {
-            handle: self.shader_handles.get(&compute_shader.id)?.clone(),
+            handle: shader_handle,
             entry: compute_shader.entry.clone()
         };
 

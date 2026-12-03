@@ -1,3 +1,5 @@
+use std::{cell::RefCell, collections::HashSet, ops::Deref};
+
 use async_store::HoldPolicy;
 use uuid::Uuid;
 
@@ -84,7 +86,6 @@ impl BufferSource {
     }
 }
 
-
 /// Represents an update into an existing buffer
 pub trait BufferUpdate {
     /// The data payload as an array slice of bytes
@@ -125,6 +126,23 @@ impl<'a> BufferUpdate for RawBytesUpdate<'a> {
 
     #[inline]
     fn offset(&self) -> u64 { self.offset }
+}
+
+/// The handle to a buffer resource, along with its dependent bind groups
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BufferHandle {
+    /// the raw wgpu buffer resource
+    pub inner: wgpu::Buffer,
+    /// the dependent bind groups that use this buffer
+    pub dependents: RefCell<HashSet<BindGroupId>>,
+}
+
+impl Deref for BufferHandle {
+    type Target = wgpu::Buffer;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
 }
 
 /// A blueprint for constructing wgpu Buffers, where T is the buffer type.

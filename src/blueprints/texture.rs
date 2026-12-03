@@ -1,4 +1,4 @@
-use std::{ops::Deref};
+use std::{cell::RefCell, collections::HashSet, ops::Deref};
 
 use async_store::HoldPolicy;
 use image::GenericImageView;
@@ -6,15 +6,17 @@ use uuid::Uuid;
 
 use crate::context::*;
 
-/// A lightweight handle to a gpu texture
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+/// A handle to a gpu texture, view, extent, and dependent bind groups
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextureHandle {
     /// The handle to the actual wgpu `Texture`
-    pub texture: wgpu::Texture,
+    pub inner: wgpu::Texture,
     /// The view into the associated wgpu `Texture`
     pub view: wgpu::TextureView,
     /// The dimensions (width/height/depth) of the texture
     pub extent: wgpu::Extent3d,
+    /// The set of dependent bind groups that use this texture
+    pub dependents: RefCell<HashSet<BindGroupId>>,
 }
 
 impl Deref for TextureHandle {

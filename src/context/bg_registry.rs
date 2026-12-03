@@ -132,64 +132,20 @@ impl BindGroupRegistry {
         }
 
         let blueprint = self.blueprints.get(bg_id)?.clone();
-        self.resolve_dependencies(&blueprint, &resources)?;
+        self.resolve_dependencies(bg_id, &blueprint, &resources)?;
 
         self.valid_bgs.borrow_mut().insert(*bg_id);
         self.bg_handles.get(bg_id).cloned()
     }
 
-    /// Invalidates and removes all bind groups that reference the provided `BufferId`.
-    pub fn remove_with_matching_buffer(&mut self, buf_id: &BufferId) {
-        let mut invalid_bgs = HashSet::new();
-        for (bd_id, bg_blueprint) in &self.blueprints {
-            for entry in &bg_blueprint.bindings {
-                if entry.target.matches_buffer(buf_id) {
-                    invalid_bgs.insert(*bd_id);
-                    continue;
-                }
-            }
-        }
-
-        for bg_id in &invalid_bgs {
-            self.bg_handles.remove(bg_id);
-            self.valid_bgs.borrow_mut().remove(bg_id);
-        }
-    }
-
-    /// Invalidates and removes all bind groups that reference the provided `TextureId`.
-    pub fn remove_with_matching_texture(&mut self, tex_id: &TextureId) {
-        let mut invalid_bgs = HashSet::new();
-        for (bd_id, bg_blueprint) in &self.blueprints {
-            for entry in &bg_blueprint.bindings {
-                if entry.target.matches_texture(tex_id) {
-                    invalid_bgs.insert(*bd_id);
-                    continue;
-                }
-            }
-        }
-
-        for bg_id in &invalid_bgs {
-            self.bg_handles.remove(bg_id);
-            self.valid_bgs.borrow_mut().remove(bg_id);
-        }
-    }
-
-    /// Invalidates and removes all bind groups that reference the provided `SamplerId`.
-    pub fn remove_with_matching_sampler(&mut self, samp_id: &SamplerId) {
-        let mut invalid_bgs = HashSet::new();
-        for (bd_id, bg_blueprint) in &self.blueprints {
-            for entry in &bg_blueprint.bindings {
-                if entry.target.matches_sampler(samp_id) {
-                    invalid_bgs.insert(*bd_id);
-                    continue;
-                }
-            }
-        }
-
-        for bg_id in &invalid_bgs {
-            self.bg_handles.remove(bg_id);
-            self.valid_bgs.borrow_mut().remove(bg_id);
-        }
+    /// Returns the binding targets of a bind group
+    pub fn get_bg_targets(&self, bg_id: &BindGroupId) -> Option<Vec<&BindingTarget>> {
+        self.blueprints.get(bg_id).and_then(|bg| {
+            Some(bg.bindings.iter()
+                .map(|entry| &entry.target)
+                .collect()
+            )
+        })
     }
 
     /// Decrement the reference count of a bind group layout, if exists. 
@@ -224,7 +180,7 @@ impl BindGroupRegistry {
         bg_id: &BindGroupId,
     ) {
         let layout_id = blueprint.layout.create_id();
-        if let Some(deps) = self.resolve_dependencies(&blueprint, resources) {
+        if let Some(deps) = self.resolve_dependencies(bg_id, &blueprint, resources) {
             self.blueprints.insert(*bg_id, blueprint.clone());
             
             self.check_inc_bgl(&layout_id);
@@ -260,12 +216,18 @@ impl BindGroupRegistry {
     /// Fetches bind group dependencies if they are ready. If at least one dependency is not yet ready, None is returned
     fn resolve_dependencies(
         &self,
+        bg_id: &BindGroupId,
         blueprint: &BindGroupBlueprint,
         resources: &GpuResources,
     ) -> Option<BindGroupDependencies> {
         let targets = blueprint.bindings
             .iter()
-            .map(|entry| entry.resolve(resources))
+            .map(|entry| {
+                let mut resolved = entry.resolve(resources)?;
+                resolved.target.add_dependent(*bg_id);
+
+                Some(resolved)
+            })
             .collect::<Option<Vec<_>>>()?;
         
         let layout_id = blueprint.layout.create_id();

@@ -7,7 +7,7 @@ use crate::{context::*, blueprints::*};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShaderHandle {
     pub module: wgpu::ShaderModule,
-    pub ref_count: Cell<u32>,
+    pub ref_count: Cell<usize>,
 }
 
 impl Deref for ShaderHandle {
@@ -55,15 +55,17 @@ impl PipelineRegistry {
     /// Request a new shader module
     pub fn request_shader(&mut self, shader: &ShaderProgram) -> ShaderId {
         let id = shader.create_id();
-        let config = TaskConfig::new(HoldPolicy::Indefinite);
+        let config = TaskConfig::default();
 
         let gpu = self.gpu.clone();
         let shader_program = shader.clone();
 
         self.shader_handles.request(id.clone(), Task::io_bound(config, async move {
-            gpu.create_shader_module(&shader_program).map(|module| 
-                ShaderHandle { module, ref_count: Cell::new(0) }
-            )
+            gpu.create_shader_module(&shader_program)
+                .map(|module| ShaderHandle { 
+                    module, 
+                    ref_count: Cell::new(0) 
+                })
         }));
 
         id
@@ -80,7 +82,9 @@ impl PipelineRegistry {
         }
     }
 
-    /// Remove a bind group from the registry
+    /// Remove a pipeline from the registry.
+    /// 
+    /// This also decrements the reference count of any shaders used by the pipeline, and removes them if their reference count reaches zero.
     pub fn remove_pipeline(&mut self, pip_id: &PipelineId, bgs: &mut BindGroupRegistry) {
         if let Some(blueprint) = self.pip_bps.remove(pip_id) {
             for layout_id in blueprint.bg_layouts().iter() {
@@ -109,10 +113,8 @@ impl PipelineRegistry {
 
     /// Remove a shader from the pipeline registry.
     /// 
-    /// This also invalidates all pipelines that used the shader.
-    pub fn remove_shader(&mut self, shader_id: &ShaderId) {
-        self.shader_handles.remove(shader_id);
-
+    /// This also invalidates and removes all pipelines that used the shader.
+    pub fn remove_shader(&mut self, shader_id: &ShaderId, bgs: &mut BindGroupRegistry) {
         let mut invalid_pips = HashSet::new();
         for (pip_id, pip_bp) in &self.pip_bps {
             if pip_bp.contains_shader(shader_id) {
@@ -121,7 +123,7 @@ impl PipelineRegistry {
         }
 
         for pip_id in &invalid_pips {
-            self.valid_pips.borrow_mut().remove(pip_id);
+            self.remove_pipeline(pip_id, bgs);
         }
     }
 
@@ -145,26 +147,8 @@ impl PipelineRegistry {
     }
 
     /// Marks the pipeline corresponding to the provided id as accessed.
-    /// 
-    /// Also marks the shaders used by the pipeline as accessed.
     pub fn mark_pipeline_accessed(&self, pip_id: &PipelineId) {
         self.pip_handles.mark_accessed(pip_id);
-        if let Some(pip) = self.pip_bps.get(pip_id) {
-            match pip {
-                Pipeline::Render(render_bp) => {
-                    let v_shader = &render_bp.ty.vertex_shader;
-                    self.shader_handles.mark_accessed(&v_shader.id);
-
-                    if let Some(f_shader) = &render_bp.ty.fragment_shader {
-                        self.shader_handles.mark_accessed(&f_shader.id);
-                    }
-                }
-                Pipeline::Compute(compute_bp) => {
-                    let shader = &compute_bp.ty.shader;
-                    self.shader_handles.mark_accessed(&shader.id);
-                }
-            }
-        }
     }
 
     /// Returns true if the pipeline corresponding to the provided id has been requested.
@@ -226,7 +210,9 @@ impl PipelineRegistry {
         }
     }
 
-    /// Decrements the reference count of a shader. if the reference count reaches zero, this removes it from the registry.
+    /// Decrements the reference count of a shader. 
+    /// 
+    /// If the reference count reaches zero, this removes it from the registry.
     fn check_dec_shader(&mut self, shader_id: &ShaderId) {
         if let Some(shader_handle) = self.shader_handles.get(shader_id) {
             let new_count = shader_handle.ref_count.get() - 1;
@@ -262,12 +248,12 @@ impl PipelineRegistry {
         };
 
         let fragment_shader = blueprint.ty.fragment_shader
-            .clone()
+            .as_ref()
             .map_or(None, |f_shader| {
                 self.clone_shader_handle(&f_shader.id)
                     .map(|frag_handle| ResolvedShaderProgram {
                         handle: frag_handle,
-                        entry: f_shader.entry
+                        entry: f_shader.entry.clone()
                     })
             });
 

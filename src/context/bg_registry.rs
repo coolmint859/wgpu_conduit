@@ -70,9 +70,11 @@ impl BindGroupRegistry {
         let task_config = TaskConfig::new(HoldPolicy::Indefinite);
 
         let layout_task = Task::io_bound(task_config, async move {
-            gpu.create_bg_layout(blueprint).map(|layout| {
-                BindGroupLayoutHandle { layout, ref_count: Cell::new(0) }
-            })
+            gpu.create_bg_layout(blueprint)
+                .map(|layout| BindGroupLayoutHandle { 
+                    layout, 
+                    ref_count: Cell::new(0) 
+                })
         });
 
         self.layout_handles.request(*id, layout_task);
@@ -136,8 +138,8 @@ impl BindGroupRegistry {
         self.bg_handles.get(bg_id).cloned()
     }
 
-    /// Invalidates all bind groups that reference the provided `BufferId`.
-    pub fn invalidate_matching_buffer(&mut self, buf_id: &BufferId) {
+    /// Invalidates and removes all bind groups that reference the provided `BufferId`.
+    pub fn remove_with_matching_buffer(&mut self, buf_id: &BufferId) {
         let mut invalid_bgs = HashSet::new();
         for (bd_id, bg_blueprint) in &self.blueprints {
             for entry in &bg_blueprint.bindings {
@@ -149,12 +151,13 @@ impl BindGroupRegistry {
         }
 
         for bg_id in &invalid_bgs {
+            self.bg_handles.remove(bg_id);
             self.valid_bgs.borrow_mut().remove(bg_id);
         }
     }
 
-    /// Invalidates all bind groups that reference the provided `TextureId`.
-    pub fn invalidate_matching_texture(&mut self, tex_id: &TextureId) {
+    /// Invalidates and removes all bind groups that reference the provided `TextureId`.
+    pub fn remove_with_matching_texture(&mut self, tex_id: &TextureId) {
         let mut invalid_bgs = HashSet::new();
         for (bd_id, bg_blueprint) in &self.blueprints {
             for entry in &bg_blueprint.bindings {
@@ -166,12 +169,13 @@ impl BindGroupRegistry {
         }
 
         for bg_id in &invalid_bgs {
+            self.bg_handles.remove(bg_id);
             self.valid_bgs.borrow_mut().remove(bg_id);
         }
     }
 
-    /// Invalidates all bind groups that reference the provided `SamplerId`.
-    pub fn invalidate_matching_sampler(&mut self, samp_id: &SamplerId) {
+    /// Invalidates and removes all bind groups that reference the provided `SamplerId`.
+    pub fn remove_with_matching_sampler(&mut self, samp_id: &SamplerId) {
         let mut invalid_bgs = HashSet::new();
         for (bd_id, bg_blueprint) in &self.blueprints {
             for entry in &bg_blueprint.bindings {
@@ -183,6 +187,7 @@ impl BindGroupRegistry {
         }
 
         for bg_id in &invalid_bgs {
+            self.bg_handles.remove(bg_id);
             self.valid_bgs.borrow_mut().remove(bg_id);
         }
     }

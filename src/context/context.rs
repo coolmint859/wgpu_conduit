@@ -27,6 +27,27 @@ impl GpuResources {
         }
     }
 
+    /// Remove a texture from the context. This also destroys the underlying wgpu texture and view.
+    pub fn remove_texture(&mut self, id: &TextureId) {
+        if let Some(tex) = self.textures.get(id) {
+            tex.texture.destroy();
+        }
+        self.textures.remove(id);
+    }
+
+    /// Remove a sampler from the context.
+    pub fn remove_sampler(&mut self, id: &SamplerId) {
+        self.samplers.remove(id);
+    }
+
+    /// Remove a buffer from the context. This also destroys the underlying wgpu buffer.
+    pub fn remove_buffer(&mut self, id: &BufferId) {
+        if let Some(buf) = self.buffers.get(id) {
+            buf.destroy();
+        }
+        self.buffers.remove(id);
+    }
+
     /// sync the internal handlers with the main thread
     pub fn sync(&mut self) {
         self.buffers.sync();
@@ -223,36 +244,36 @@ impl GpuContext {
 
     /// Remove a buffer from the context. 
     /// 
-    /// This also invalidates any dependent bind group.
+    /// This also invalidates and removes any dependent bind group.
     pub fn remove_buffer(&mut self, id: &BufferId) {
-        self.resources.buffers.remove(id);
-        self.bg_registry.invalidate_matching_buffer(id);
+        self.bg_registry.remove_with_matching_buffer(id);
+        self.resources.remove_buffer(id);
     }
 
     /// Remove a texture from the context. 
     /// 
-    /// This also invalidates any dependent bind group.
+    /// This also invalidates and removes any dependent bind group.
     pub fn remove_texture(&mut self, id: &TextureId) {
-        self.resources.textures.remove(id);
-        self.bg_registry.invalidate_matching_texture(id);
+        self.bg_registry.remove_with_matching_texture(id);
+        self.resources.remove_texture(id);
     }
 
     /// Remove a sampler from the context. 
     /// 
-    /// This also invalidates any dependent bind group.
+    /// This also invalidates and removes any dependent bind group.
     pub fn remove_sampler(&mut self, id: &SamplerId) {
-        self.resources.samplers.remove(id);
-        self.bg_registry.invalidate_matching_sampler(id);
+        self.bg_registry.remove_with_matching_sampler(id);
+        self.resources.remove_sampler(id);
     }
 
-    /// Remove a shader from the context, releasing the vram allocation.
+    /// Remove a shader from the context.
     /// 
     /// This also invalidates all pipelines that used the shader.
     pub fn remove_shader(&mut self, id: &ShaderId) {
-        self.pip_registry.remove_shader(id);
+        self.pip_registry.remove_shader(id, &mut self.bg_registry);
     }
 
-    /// Remove a bind group from the context, releasing the vram allocation.
+    /// Remove a bind group from the context.
     /// 
     /// This decrements the associated bind group layout's reference count. If this was the last resource that used the layout,
     /// (i.e. no other pipeline or bind group references it), then the layout is also removed.
@@ -260,10 +281,13 @@ impl GpuContext {
         self.bg_registry.remove_bg(bg_id);
     }
 
-    /// Remove a pipeline from the context, releasing the vram allocation.
+    /// Remove a pipeline from the context.
     ///
     /// This decrements the associated bind group layout's reference count. If this was the last resource that used the layout,
     /// (i.e. no other pipeline or bind group references it), then the layout is also removed.
+    /// 
+    /// This decrements the associated shaders' reference counts. 
+    /// If this was the last pipeline that used those shaders, then the shaders are also removed.
     pub fn remove_pipeline(&mut self, id: &PipelineId) {
         self.pip_registry.remove_pipeline(id, &mut self.bg_registry);
     }

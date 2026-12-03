@@ -21,8 +21,8 @@ impl Deref for BindGroupHandle {
 /// A handle to a bind group layout
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindGroupLayoutHandle {
-    pub ref_count: Cell<usize>,
     pub layout: wgpu::BindGroupLayout,
+    pub ref_count: Cell<usize>,
 }
 
 impl Deref for BindGroupLayoutHandle {

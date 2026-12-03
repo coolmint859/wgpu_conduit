@@ -1,13 +1,28 @@
-use std::{cell::RefCell, collections::{HashMap, HashSet}};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, ops::Deref};
 use async_store::{HoldPolicy, ResourceHandler, Task, TaskConfig};
 
 use crate::{context::*, blueprints::*};
+
+/// A handle to a shader module. 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShaderHandle {
+    pub module: wgpu::ShaderModule,
+    pub ref_count: Cell<u32>,
+}
+
+impl Deref for ShaderHandle {
+    type Target = wgpu::ShaderModule;
+
+    fn deref(&self) -> &Self::Target {
+        &self.module
+    }
+}
 
 /// Keeps track of and validates requests for render/compute pipelines
 pub(crate) struct PipelineRegistry {
     gpu: GpuHandle,
     pip_handles: ResourceHandler<PipelineId, PipelineHandle, String>,
-    shader_handles: ResourceHandler<ShaderId, wgpu::ShaderModule, String>,
+    shader_handles: ResourceHandler<ShaderId, ShaderHandle, String>,
     pip_bps: HashMap<PipelineId, Pipeline>,
     deferred: HashMap<PipelineId, Pipeline>,
     valid_pips: RefCell<HashSet<PipelineId>>
@@ -38,17 +53,17 @@ impl PipelineRegistry {
     }
 
     /// Request a new shader module
-    pub fn request_shader(&mut self, shader: &ShaderProgram, global_hp: HoldPolicy) -> ShaderId {
+    pub fn request_shader(&mut self, shader: &ShaderProgram) -> ShaderId {
         let id = shader.create_id();
-
-        let policy = shader.hold_policy.unwrap_or(global_hp);
-        let config = TaskConfig::new(policy);
+        let config = TaskConfig::new(HoldPolicy::Indefinite);
 
         let gpu = self.gpu.clone();
-        let blueprint = shader.clone();
+        let shader_program = shader.clone();
 
         self.shader_handles.request(id.clone(), Task::io_bound(config, async move {
-            gpu.create_shader_module(&blueprint)
+            gpu.create_shader_module(&shader_program).map(|module| 
+                ShaderHandle { module, ref_count: Cell::new(0) }
+            )
         }));
 
         id
@@ -70,6 +85,20 @@ impl PipelineRegistry {
         if let Some(blueprint) = self.pip_bps.remove(pip_id) {
             for layout_id in blueprint.bg_layouts().iter() {
                 bgs.check_dec_bgl(layout_id);
+            }
+
+            match blueprint {
+                Pipeline::Render(render_bp) => {
+                    let v_shader = &render_bp.ty.vertex_shader;
+                    self.check_dec_shader(&v_shader.id);
+
+                    if let Some(f_shader) = &render_bp.ty.fragment_shader {
+                        self.check_dec_shader(&f_shader.id);
+                    }
+                }
+                Pipeline::Compute(compute_bp) => {
+                    self.check_dec_shader(&compute_bp.ty.shader.id);
+                }
             }
         }
 
@@ -113,6 +142,34 @@ impl PipelineRegistry {
 
         self.valid_pips.borrow_mut().insert(*pip_id);
         self.pip_handles.get(pip_id)
+    }
+
+    /// Marks the pipeline corresponding to the provided id as accessed.
+    /// 
+    /// Also marks the shaders used by the pipeline as accessed.
+    pub fn mark_pipeline_accessed(&self, pip_id: &PipelineId) {
+        self.pip_handles.mark_accessed(pip_id);
+        if let Some(pip) = self.pip_bps.get(pip_id) {
+            match pip {
+                Pipeline::Render(render_bp) => {
+                    let v_shader = &render_bp.ty.vertex_shader;
+                    self.shader_handles.mark_accessed(&v_shader.id);
+
+                    if let Some(f_shader) = &render_bp.ty.fragment_shader {
+                        self.shader_handles.mark_accessed(&f_shader.id);
+                    }
+                }
+                Pipeline::Compute(compute_bp) => {
+                    let shader = &compute_bp.ty.shader;
+                    self.shader_handles.mark_accessed(&shader.id);
+                }
+            }
+        }
+    }
+
+    /// Returns true if the pipeline corresponding to the provided id has been requested.
+    pub fn is_pipeline_requested(&self, pip_id: &PipelineId) -> bool {
+        self.pip_handles.is_requested(pip_id)
     }
 
     /// Try requesting a new pipeline tied to the provided id.
@@ -169,6 +226,27 @@ impl PipelineRegistry {
         }
     }
 
+    /// Decrements the reference count of a shader. if the reference count reaches zero, this removes it from the registry.
+    fn check_dec_shader(&mut self, shader_id: &ShaderId) {
+        if let Some(shader_handle) = self.shader_handles.get(shader_id) {
+            let new_count = shader_handle.ref_count.get() - 1;
+            shader_handle.ref_count.set(new_count);
+
+            if new_count == 0 {
+                self.shader_handles.remove(shader_id);
+            }
+        }
+    }
+
+    /// Clone a shader handle and increment its reference count.
+    fn clone_shader_handle(&self, shader_id: &ShaderId) -> Option<ShaderHandle> {
+        self.shader_handles.get(shader_id).map(|handle| {
+            let new_count = handle.ref_count.get() + 1;
+            handle.ref_count.set(new_count);
+            handle.clone()
+        })
+    }
+
     /// Resolves the dependencies of a render pipeline given it's `blueprint` and a `BindGroupRegistry`
     ///
     /// Returns `None` if at least one dependency doesn't resolve.
@@ -176,18 +254,21 @@ impl PipelineRegistry {
         let layouts = self.resolve_layouts(&blueprint.bg_layouts, bgs)?;
 
         let v_shader = &blueprint.ty.vertex_shader;
+        let v_handle = self.clone_shader_handle(&v_shader.id)?;
+
         let vertex_shader = ResolvedShaderProgram {
-            module: self.shader_handles.get(&v_shader.id)?.clone(),
+            handle: v_handle,
             entry: v_shader.entry.clone()
         };
 
         let fragment_shader = blueprint.ty.fragment_shader
             .clone()
             .map_or(None, |f_shader| {
-                Some(ResolvedShaderProgram {
-                    module: self.shader_handles.get(&f_shader.id)?.clone(),
-                    entry: f_shader.entry
-                })
+                self.clone_shader_handle(&f_shader.id)
+                    .map(|frag_handle| ResolvedShaderProgram {
+                        handle: frag_handle,
+                        entry: f_shader.entry
+                    })
             });
 
         Some(RenderPipelineDependencies {
@@ -205,7 +286,7 @@ impl PipelineRegistry {
 
         let compute_shader = &blueprint.ty.shader;
         let shader = ResolvedShaderProgram {
-            module: self.shader_handles.get(&compute_shader.id)?.clone(),
+            handle: self.shader_handles.get(&compute_shader.id)?.clone(),
             entry: compute_shader.entry.clone()
         };
 

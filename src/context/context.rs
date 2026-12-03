@@ -185,7 +185,7 @@ impl GpuContext {
     /// 
     ///  Returns a `ShaderId` that is uniquely associated with the resultant `wgpu::ShaderModule`.
     pub fn request_shader(&mut self, shader: ShaderProgram) -> ShaderId {
-        return self.pip_registry.request_shader(&shader, self.global_hp.shaders)
+        return self.pip_registry.request_shader(&shader)
     }
 
     /// Request a pipeline to be created from the provided blueprint.
@@ -332,9 +332,34 @@ impl GpuContext {
         self.bg_registry.is_bg_requested(bg_id)
     }
 
-    // /// Returns `true` if a pipeline mapped to `pip_id` exists or is pending completion, `false` otherwise
-    // pub fn is_pipeline_requested(&self, pip_id: &PipelineId) -> bool {
-    //     self.pip_registry.mark_pip_accessed(pip_id, &self.resources);
-    //     self.pip_registry.is_pip_requested(pip_id)
-    // }
+    /// Returns `true` if a pipeline mapped to `pip_id` exists or is pending completion, `false` otherwise
+    pub fn is_pipeline_requested(&self, pip_id: &PipelineId) -> bool {
+        self.pip_registry.mark_pipeline_accessed(pip_id);
+        self.pip_registry.is_pipeline_requested(pip_id)
+    }
+
+    /// Returns `true` if a buffer mapped to `buf_id` exists and is ready for use, `false` otherwise.
+    pub fn is_buffer_ready(&self, id: &BufferId) -> bool {
+        self.resources.buffers.is_ready(id)
+    }
+
+    /// Returns `true` if a texture mapped to `tex_id` exists and is ready for use, `false` otherwise.
+    pub fn is_texture_ready(&self, id: &TextureId) -> bool {
+        self.resources.textures.is_ready(id)
+    }
+
+    /// Returns `true` if a sampler mapped to `samp_id` exists and is ready for use, `false` otherwise.
+    pub fn is_sampler_ready(&self, id: &SamplerId) -> bool {
+        self.resources.samplers.is_ready(id)
+    }
+
+    /// Returns `true` if a bind group mapped to `bg_id` exists and is ready for use, `false` otherwise.
+    pub fn is_bindgroup_ready(&self, id: &BindGroupId) -> bool {
+        self.bg_registry.get_bindgroup(id, &self.resources).is_some()
+    }
+
+    /// Returns `true` if a pipeline mapped to `pip_id` exists and is ready for use, `false` otherwise.
+    pub fn is_pipeline_ready(&self, id: &PipelineId) -> bool {
+        self.pip_registry.get_pipeline(id, &self.bg_registry).is_some()
+    }
 }

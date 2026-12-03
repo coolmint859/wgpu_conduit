@@ -1,7 +1,7 @@
 use winit::window::{Window, CursorGrabMode};
-use crate::RenderingSurface;
+use crate::SurfaceTarget;
 
-impl RenderingSurface for Window {
+impl SurfaceTarget for Window {
     fn dimensions(&self) -> crate::canvas::SurfaceDimensions {
         let size = self.inner_size();
         crate::canvas::SurfaceDimensions { width: size.width, height: size.height }

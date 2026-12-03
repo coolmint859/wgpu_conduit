@@ -2,7 +2,7 @@ use std::{borrow::Cow, println};
 
 use wgpu::util::DeviceExt;
 
-use crate::{context::BindGroupLayoutHandle, blueprints::*};
+use crate::{blueprints::*, context::BindGroupLayoutHandle, pip_registry::ShaderHandle};
 
 /// The dependencies of a bind group
 pub struct BindGroupDependencies {
@@ -49,8 +49,8 @@ pub struct ComputePipelineDependencies {
 
 /// Handle to a resolved shader program (module and entry point)
 pub struct ResolvedShaderProgram {
-    /// Handle to the shader module
-    pub module: wgpu::ShaderModule,
+    /// Handle to a shader module
+    pub handle: ShaderHandle,
     /// Entry function in the shader code
     pub entry: String,
 }
@@ -238,7 +238,7 @@ impl GpuHandle {
         let fragment_state = match &deps.fragment_shader {
             Some(shader) => {
                 Some(wgpu::FragmentState {
-                    module: &shader.module,
+                    module: &shader.handle,
                     entry_point: Some(&shader.entry),
                     compilation_options: Default::default(),
                     targets: &blueprint.ty.color_targets
@@ -251,7 +251,7 @@ impl GpuHandle {
             label: Some(&blueprint.label),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
-                module: &deps.vertex_shader.module,
+                module: &deps.vertex_shader.handle,
                 entry_point: Some(&deps.vertex_shader.entry),
                 compilation_options: Default::default(),
                 buffers: &vertex_layouts,
@@ -281,7 +281,7 @@ impl GpuHandle {
         let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(&blueprint.label),
             layout: Some(&layout),
-            module: &deps.shader.module,
+            module: &deps.shader.handle,
             entry_point: Some(&deps.shader.entry),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             cache: None

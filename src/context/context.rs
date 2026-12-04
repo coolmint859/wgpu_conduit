@@ -1,5 +1,3 @@
-use std::{cell::RefCell, collections::HashSet};
-
 use async_store::{ResourceHandler, Task, TaskConfig};
 
 use crate::{gpu::GpuHandle, context::*, blueprints::*};
@@ -15,9 +13,9 @@ pub trait GpuResource {
 
 /// The low level gpu resources (Buffers, Textures and Samplers)
 pub(crate) struct GpuResources {
-    pub(crate) buffers: ResourceHandler<BufferId, BufferHandle, String>,
-    pub(crate) textures: ResourceHandler<TextureId, TextureHandle, String>,
-    pub(crate) samplers: ResourceHandler<SamplerId, SamplerHandle, String>
+    pub(crate) buffers: ResourceHandler<BufferId, GpuDependency<wgpu::Buffer>, String>,
+    pub(crate) textures: ResourceHandler<TextureId, GpuDependency<TextureHandle>, String>,
+    pub(crate) samplers: ResourceHandler<SamplerId, GpuDependency<wgpu::Sampler>, String>
 }
 
 impl GpuResources {
@@ -29,55 +27,100 @@ impl GpuResources {
         }
     }
 
+    /// Add a bind group from the set of dependents tied to the `target` id
+    pub fn add_dependent(&self, target: &BindingTarget, bg_id: &BindGroupId) {
+        match target {
+            BindingTarget::Buffer(id) => {
+                if let Some(buf) = self.buffers.get(id) {
+                    buf.add_dependent(GpuDependent::BindGroup(*bg_id));
+                }
+            }
+            BindingTarget::Texture(id) => {
+                if let Some(tex) = self.textures.get(id) {
+                    tex.add_dependent(GpuDependent::BindGroup(*bg_id));
+                }
+            }
+            BindingTarget::Sampler(id) => {
+                if let Some(samp) = self.samplers.get(id) {
+                    samp.add_dependent(GpuDependent::BindGroup(*bg_id));
+                }
+            }
+        }
+    }
+
     /// Removes a bind group from the set of dependents tied to the `target` id.
     pub fn remove_dependent(&self, target: &BindingTarget, bg_id: &BindGroupId) {
         match target {
             BindingTarget::Buffer(id) => {
                 if let Some(buf) = self.buffers.get(id) {
-                    buf.dependents.borrow_mut().remove(bg_id);
+                    buf.remove_dependent(&GpuDependent::BindGroup(*bg_id));
                 }
             }
             BindingTarget::Texture(id) => {
                 if let Some(tex) = self.textures.get(id) {
-                    tex.dependents.borrow_mut().remove(bg_id);
+                    tex.remove_dependent(&GpuDependent::BindGroup(*bg_id));
                 }
             }
             BindingTarget::Sampler(id) => {
                 if let Some(samp) = self.samplers.get(id) {
-                    samp.dependents.borrow_mut().remove(bg_id);
+                    samp.remove_dependent(&GpuDependent::BindGroup(*bg_id));
                 }
             }
         }
     }
 
-    /// Remove a texture from the context. This also destroys the underlying wgpu texture and view.
+    /// Remove a texture from the resource map. This also destroys the underlying wgpu texture and view.
     pub fn remove_texture(&mut self, id: &TextureId, bgs: &mut BindGroupRegistry) {
         if let Some(tex) = self.textures.get(id) {
-            for bg_id in tex.dependents.borrow().iter() {
-                bgs.remove_bg(bg_id);
-            }
+            tex.drain_iter(|dep| {
+                dep.as_bind_group().map(|bg_id| {
+                    if let Some(targets) = bgs.get_bg_targets(bg_id) {
+                        // remove this bind group from all of it's dependencies
+                        for target in targets {
+                            self.remove_dependent(target, bg_id);
+                        }
+                    }
+                    bgs.remove_bg(bg_id);
+                });
+            });
             tex.inner.destroy();
         }
         self.textures.remove(id);
     }
 
-    /// Remove a sampler from the context.
+    /// Remove a sampler from the resource map.
     pub fn remove_sampler(&mut self, id: &SamplerId, bgs: &mut BindGroupRegistry) {
         if let Some(samp) = self.samplers.get(id) {
-            for bg_id in samp.dependents.borrow().iter() {
-                bgs.remove_bg(bg_id);
-            }
+            samp.drain_iter(|dep| {
+                dep.as_bind_group().map(|bg_id| {
+                    if let Some(targets) = bgs.get_bg_targets(bg_id) {
+                        // remove this bind group from all of it's dependencies
+                        for target in targets {
+                            self.remove_dependent(target, bg_id);
+                        }
+                    }
+                    bgs.remove_bg(bg_id);
+                });
+            });
         }
         self.samplers.remove(id);
     }
 
-    /// Remove a buffer from the context. This also destroys the underlying wgpu buffer.
+    /// Remove a buffer from the resource map. This also destroys the underlying wgpu buffer.
     pub fn remove_buffer(&mut self, id: &BufferId, bgs: &mut BindGroupRegistry) {
         if let Some(buf) = self.buffers.get(id) {
-            for bg_id in buf.dependents.borrow().iter() {
-                bgs.remove_bg(bg_id);
-            }
-            buf.inner.destroy();
+            buf.drain_iter(|dep| {
+                dep.as_bind_group().map(|bg_id| {
+                    if let Some(targets) = bgs.get_bg_targets(bg_id) {
+                        // remove this bind group from all of it's dependencies
+                        for target in targets {
+                            self.remove_dependent(target, bg_id);
+                        }
+                    }
+                    bgs.remove_bg(bg_id);
+                });
+            });
+            buf.destroy();
         }
         self.buffers.remove(id);
     }
@@ -154,10 +197,6 @@ impl GpuContext {
         let gpu = self.gpu.clone();
         let buffer_task = Task::io_bound( task_config, async move {
             gpu.create_buffer(blueprint, source)
-                .map(|buffer| BufferHandle { 
-                    inner: buffer, 
-                    dependents: RefCell::new(HashSet::new()) 
-                })
         });
 
         self.resources.buffers.request(id, buffer_task);
@@ -179,7 +218,7 @@ impl GpuContext {
     pub fn request_texture(&mut self, blueprint: TextureBlueprint, source: impl TextureSource) -> TextureId {
         let id = blueprint.create_id();
 
-        let policy = blueprint.hold_policy.unwrap_or(self.global_hp.buffers);
+        let policy = blueprint.hold_policy.unwrap_or(self.global_hp.textures);
         let task_config = TaskConfig::new(policy);
 
         let gpu = self.gpu.clone();
@@ -210,16 +249,12 @@ impl GpuContext {
         let id = blueprint.create_id();
         if self.resources.samplers.contains(&id) { return id; }
 
-        let policy = blueprint.hold_policy().unwrap_or(self.global_hp.buffers);
+        let policy = blueprint.hold_policy().unwrap_or(self.global_hp.samplers);
         let task_config = TaskConfig::new(policy);
 
         let gpu = self.gpu.clone();
         let sampler_task = Task::io_bound(task_config, async move {
             gpu.create_sampler(blueprint)
-                .map(|sampler| SamplerHandle { 
-                    inner: sampler, 
-                    dependents: RefCell::new(HashSet::new())
-                })
         });
 
         self.resources.samplers.request(id, sampler_task);
@@ -337,12 +372,12 @@ impl GpuContext {
     }
     
     /// Returns the raw wgpu buffer associated with the provided id, if available.
-    pub fn get_buffer(&self, buf_id: &BufferId) -> Option<&BufferHandle> {
+    pub fn get_buffer(&self, buf_id: &BufferId) -> Option<&GpuDependency<wgpu::Buffer>> {
         self.resources.buffers.get(buf_id)
     }
 
     /// Returns the raw wgpu texture associated with the provided id, if available.
-    pub fn get_texture(&self, tex_id: &TextureId) -> Option<&TextureHandle> {
+    pub fn get_texture(&self, tex_id: &TextureId) -> Option<&GpuDependency<TextureHandle>> {
         self.resources.textures.get(tex_id)
     }
 
@@ -352,7 +387,7 @@ impl GpuContext {
     }
 
     /// Returns the raw wgpu sampler associated with the provided id, if available.
-    pub fn get_sampler(&self, samp_id: &SamplerId) -> Option<&SamplerHandle> {
+    pub fn get_sampler(&self, samp_id: &SamplerId) -> Option<&GpuDependency<wgpu::Sampler>> {
         self.resources.samplers.get(samp_id)
     }
 

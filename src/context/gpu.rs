@@ -1,12 +1,12 @@
-use std::{borrow::Cow, cell::RefCell, collections::HashSet, println};
+use std::{borrow::Cow, ops::Deref, println};
 
 use wgpu::util::DeviceExt;
 
-use crate::{BindGroupId, blueprints::*, context::BindGroupLayoutHandle};
+use crate::{GpuDependency, blueprints::*};
 
 /// The dependencies of a bind group
 pub struct BindGroupDependencies {
-    pub layout: BindGroupLayoutHandle,
+    pub layout: GpuDependency<wgpu::BindGroupLayout>,
     pub entries: Vec<ResolvedEntry>,
 }
 
@@ -18,21 +18,12 @@ pub struct ResolvedEntry {
 
 /// The raw binding target for use in a `wgpu::BindGroup`
 pub enum ResolvedTarget {
-    Buffer(BufferHandle),
-    Texture(TextureHandle),
-    Sampler(SamplerHandle),
+    Buffer(GpuDependency<wgpu::Buffer>),
+    Texture(GpuDependency<TextureHandle>),
+    Sampler(GpuDependency<wgpu::Sampler>),
 }
 
 impl ResolvedTarget {
-    /// Add a dependent bind group to the binding target
-    pub fn add_dependent(&mut self, dep: BindGroupId) {
-        match self {
-            ResolvedTarget::Buffer(buf) => buf.dependents.borrow_mut().insert(dep),
-            ResolvedTarget::Texture(tex) => tex.dependents.borrow_mut().insert(dep),
-            ResolvedTarget::Sampler(samp) => samp.dependents.borrow_mut().insert(dep),
-        };
-    }
-
     /// Converts `self` into a `wgpu::BindingResource`
     pub fn to_wgpu_binding(&self) -> wgpu::BindingResource<'_> {
         match self {
@@ -45,21 +36,21 @@ impl ResolvedTarget {
 
 /// The dependencies for a render pipeline
 pub struct RenderPipelineDependencies {
-    pub layouts: Vec<wgpu::BindGroupLayout>,
+    pub layouts: Vec<GpuDependency<wgpu::BindGroupLayout>>,
     pub vertex_shader: ResolvedShaderProgram,
     pub fragment_shader: Option<ResolvedShaderProgram>
 }
 
 /// The dependencies for a compute pipeline
 pub struct ComputePipelineDependencies {
-    pub layouts: Vec<wgpu::BindGroupLayout>,
+    pub layouts: Vec<GpuDependency<wgpu::BindGroupLayout>>,
     pub shader: ResolvedShaderProgram
 }
 
 /// Handle to a resolved shader program (module and entry point)
 pub struct ResolvedShaderProgram {
     /// Handle to a shader module
-    pub handle: ShaderHandle,
+    pub handle: GpuDependency<wgpu::ShaderModule>,
     /// Entry function in the shader code
     pub entry: String,
 }
@@ -87,7 +78,7 @@ impl GpuHandle {
     }
 
     /// Create a buffer from the given configuration builder
-    pub fn create_buffer(&self, blueprint: BufferBlueprint, source: BufferSource) -> Result<wgpu::Buffer, String> {
+    pub fn create_buffer(&self, blueprint: BufferBlueprint, source: BufferSource) -> Result<GpuDependency<wgpu::Buffer>, String> {
         let alignment = blueprint.alignment.unwrap_or(4);
         let capacity = buffer_utils::align(source.capacity, alignment);
 
@@ -108,11 +99,11 @@ impl GpuHandle {
 
         println!("[GpuContext] Created new buffer with label '{}'", blueprint.label);
 
-        Ok(buffer)
+        Ok(GpuDependency::new(buffer))
     }
 
     /// Create a new texture from the given configuration builder
-    pub fn create_texture(&self, blueprint: TextureBlueprint, source: impl TextureSource) -> Result<TextureHandle, String> {
+    pub fn create_texture(&self, blueprint: TextureBlueprint, source: impl TextureSource) -> Result<GpuDependency<TextureHandle>, String> {
         let tex_info = match source.into_info() {
             Ok(data) => data,
             Err(e) => {
@@ -157,25 +148,24 @@ impl GpuHandle {
 
         println!("[GpuContext] Created new texture with label '{}'", blueprint.label);
 
-        Ok(TextureHandle { 
+        Ok(GpuDependency::new(TextureHandle { 
             inner: texture, 
             view, 
             extent, 
-            dependents: RefCell::new(HashSet::new()) 
-        })
+        }))
     }
 
     /// Create a new sampler from the given configuration builder
-    pub fn create_sampler(&self, blueprint: impl SamplerType) -> Result<wgpu::Sampler, String> {
+    pub fn create_sampler(&self, blueprint: impl SamplerType) -> Result<GpuDependency<wgpu::Sampler>, String> {
         let payload = blueprint.into_payload()?;
         let sampler = self.device.create_sampler(&payload.desc);
 
         println!("[GpuContext] Created new sampler with label '{:?}'", payload.desc.label);
 
-        Ok(sampler)
+        Ok(GpuDependency::new(sampler))
     }
 
-    pub fn create_bg_layout(&self, blueprint: BindGroupBlueprint) -> Result<wgpu::BindGroupLayout, String> {
+    pub fn create_bg_layout(&self, blueprint: BindGroupBlueprint) -> Result<GpuDependency<wgpu::BindGroupLayout>, String> {
         let layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{
             label: Some(&format!("Layout: {}", blueprint.label)),
             entries: &blueprint.layout.entries
@@ -183,7 +173,7 @@ impl GpuHandle {
 
         println!("[GpuContext] Created new bind group layout with label '{}'", blueprint.label);
 
-        Ok(layout)
+        Ok(GpuDependency::new(layout))
     }
 
     /// Create a new bind group from the given configuration builder and resource map
@@ -210,7 +200,7 @@ impl GpuHandle {
     }
 
     /// Create a new shader module from the given `ShaderBlueprint`
-    pub fn create_shader_module(&self, shader: &ShaderProgram) -> Result<wgpu::ShaderModule, String> {
+    pub fn create_shader_module(&self, shader: &ShaderProgram) -> Result<GpuDependency<wgpu::ShaderModule>, String> {
         let shader_source = match &shader.source {
             ShaderSource::OnDisk(path) => {
                 match std::fs::read_to_string(path) {
@@ -231,12 +221,15 @@ impl GpuHandle {
 
         println!("[GpuContext] Created new shader module with label '{}'", shader.label);
 
-        Ok(shader_module)
+        Ok(GpuDependency::new(shader_module))
     }
 
     /// Create a new render pipeline from the given configuration builder
     pub fn create_render_pipeline(&self, blueprint: PipelineBlueprint<Render>, deps: RenderPipelineDependencies) -> Result<PipelineHandle, String> {
-        let bg_layouts: Vec<_> = deps.layouts.iter().collect();
+        let bg_layouts: Vec<&wgpu::BindGroupLayout> = deps.layouts
+            .iter()
+            .map(|handle| handle.deref())
+            .collect();
 
         let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(&format!("{}_layout", blueprint.label)),
@@ -284,7 +277,10 @@ impl GpuHandle {
     }
 
     pub fn create_compute_pipeline(&self, blueprint: PipelineBlueprint<Compute>, deps: ComputePipelineDependencies) -> Result<PipelineHandle, String> {
-        let bg_layouts: Vec<_> = deps.layouts.iter().collect();
+        let bg_layouts: Vec<&wgpu::BindGroupLayout> = deps.layouts
+            .iter()
+            .map(|handle| handle.deref())
+            .collect();
 
         let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(&format!("{} Layout", blueprint.label)),

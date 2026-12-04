@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashSet, ops::Deref};
+use std::ops::Deref;
 
 use async_store::HoldPolicy;
 use image::GenericImageView;
@@ -15,8 +15,6 @@ pub struct TextureHandle {
     pub view: wgpu::TextureView,
     /// The dimensions (width/height/depth) of the texture
     pub extent: wgpu::Extent3d,
-    /// The set of dependent bind groups that use this texture
-    pub dependents: RefCell<HashSet<BindGroupId>>,
 }
 
 impl Deref for TextureHandle {

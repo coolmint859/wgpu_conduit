@@ -121,9 +121,9 @@ dependencies = [
 
 [[package]]
 name = "async-store"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7e51ce8614bbe4703e8135fc5222a4f4cce898745e42215eaa12ce0925727c5"
+checksum = "18b549b3e9f39f3f1a4fe02622b0fd3f932292a52e0b74bf7b82fb6bc4feec9d"
 dependencies = [
  "futures-util",
  "tokio",

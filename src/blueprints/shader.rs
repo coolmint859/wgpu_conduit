@@ -1,24 +1,7 @@
-use std::{cell::RefCell, collections::HashSet, hash::Hash, ops::Deref};
+use std::hash::Hash;
 use uuid::Uuid;
 
-use crate::{GpuResource, PipelineId, ShaderId};
-
-/// A handle to a shader module. 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShaderHandle {
-    /// the raw wgpu shader module resource
-    pub inner: wgpu::ShaderModule,
-    /// the dependent pipelines that use this shader
-    pub dependents: RefCell<HashSet<PipelineId>>,
-}
-
-impl Deref for ShaderHandle {
-    type Target = wgpu::ShaderModule;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
+use crate::{GpuResource, ShaderId};
 
 /// The shader program used in a pipeline.
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]

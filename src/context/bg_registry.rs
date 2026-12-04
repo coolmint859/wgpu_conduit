@@ -1,4 +1,4 @@
-use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, ops::Deref};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, ops::Deref};
 use async_store::{HoldPolicy, ResourceHandler, Task, TaskConfig};
 
 use crate::{gpu::GpuHandle, context::*, blueprints::*};
@@ -18,28 +18,13 @@ impl Deref for BindGroupHandle {
     }
 }
 
-/// A handle to a bind group layout
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BindGroupLayoutHandle {
-    pub layout: wgpu::BindGroupLayout,
-    pub ref_count: Cell<usize>,
-}
-
-impl Deref for BindGroupLayoutHandle {
-    type Target = wgpu::BindGroupLayout;
-
-    fn deref(&self) -> &Self::Target {
-        &self.layout
-    }
-}
-
 /// Keeps track of and validates requests for bind groups
 pub(crate) struct BindGroupRegistry {
     gpu: GpuHandle,
     /// The handles to bind groups
     bg_handles: ResourceHandler<BindGroupId, BindGroupHandle, String>,
     /// The handles to bind group layouts
-    layout_handles: ResourceHandler<LayoutId, BindGroupLayoutHandle, String>,
+    layout_handles: ResourceHandler<LayoutId, GpuDependency<wgpu::BindGroupLayout>, String>,
     /// The blueprints for all requested bind groups
     blueprints: HashMap<BindGroupId, BindGroupBlueprint>,
     /// The blueprints for bind groups with pending dependencies
@@ -71,10 +56,6 @@ impl BindGroupRegistry {
 
         let layout_task = Task::io_bound(task_config, async move {
             gpu.create_bg_layout(blueprint)
-                .map(|layout| BindGroupLayoutHandle { 
-                    layout, 
-                    ref_count: Cell::new(0) 
-                })
         });
 
         self.layout_handles.request(*id, layout_task);
@@ -107,7 +88,8 @@ impl BindGroupRegistry {
     /// remove a bind group from the registry
     pub fn remove_bg(&mut self, bg_id: &BindGroupId) {
         if let Some(blueprint) = self.blueprints.remove(bg_id) {
-            self.check_dec_bgl(&blueprint.layout.create_id());
+            let layout_id = blueprint.layout.create_id();
+            self.remove_layout_dependent(&layout_id, &bg_id.into());
         }
         self.deferred.remove(bg_id);
         self.bg_handles.remove(bg_id);
@@ -116,12 +98,8 @@ impl BindGroupRegistry {
     /// Returns a refernce to the `wgpu::BindGroupLayout` matching the provided `LayoutId`.
     /// 
     /// This marks the layout as accessed. However since layout lifetimes are based on reference counting and not TTL, this doesn't matter much.
-    pub fn get_layout(&self, layout_id: &LayoutId) -> Option<&wgpu::BindGroupLayout> {
-        self.layout_handles
-            .get(layout_id)
-            .map_or(None, |handle| {
-                Some(&handle.layout)
-            })
+    pub fn get_layout(&self, layout_id: &LayoutId) -> Option<&GpuDependency<wgpu::BindGroupLayout>> {
+        self.layout_handles.get(layout_id)
     }
 
     /// Validates and returns a bind group corresponding to the id if it passes
@@ -132,7 +110,7 @@ impl BindGroupRegistry {
         }
 
         let blueprint = self.blueprints.get(bg_id)?.clone();
-        self.resolve_dependencies(bg_id, &blueprint, &resources)?;
+        self.resolve_dependencies(&blueprint, &resources)?;
 
         self.valid_bgs.borrow_mut().insert(*bg_id);
         self.bg_handles.get(bg_id).cloned()
@@ -148,27 +126,27 @@ impl BindGroupRegistry {
         })
     }
 
-    /// Decrement the reference count of a bind group layout, if exists. 
-    /// If the count hits 0, this will remove it from the registry
-    pub fn check_dec_bgl(&mut self, bgl_id: &LayoutId) {
+    /// Remove a dependent to a `wgpu::BindGroupLayout` mapped to `layout_id`.
+    /// 
+    /// If the number of dependents hits zero, the `wgpu::BindGroupLayout` is removed.
+    pub fn remove_layout_dependent(&mut self, layout_id: &LayoutId, dep_id: &GpuDependent) {
         let mut should_remove = false;
-        self.layout_handles.apply_if_ready(bgl_id, |layout | {
-            let next = layout.ref_count.get().saturating_sub(1);
-            layout.ref_count.set(next);
-            should_remove = layout.ref_count.get() == 0;
-        });
+        self.layout_handles
+            .apply_if_ready(layout_id, |layout | {
+                should_remove = layout.remove_dependent(dep_id);
+            });
 
         if should_remove {
-            self.layout_handles.remove(bgl_id);
+            self.layout_handles.remove(layout_id);
         }
     }
 
-    /// Increment the reference count of a bind group layout, if exists.
-    pub fn check_inc_bgl(&self, bgl_id: &LayoutId) {
-        self.layout_handles.apply_if_ready(bgl_id, |layout | {
-            let next = layout.ref_count.get().saturating_add(1);
-            layout.ref_count.set(next);
-        });
+    /// Add a dependent to a `wgpu::BindGroupLayout` mapped to `layout_id`.
+    pub fn add_layout_dependent(&self, layout_id: &LayoutId, dep_id: &GpuDependent) {
+        self.layout_handles
+            .apply_if_ready(layout_id, |layout |
+                layout.add_dependent(*dep_id)
+            );
     }
 
     /// Try requesting a new bind group and layout tied to the provided ids.
@@ -180,10 +158,13 @@ impl BindGroupRegistry {
         bg_id: &BindGroupId,
     ) {
         let layout_id = blueprint.layout.create_id();
-        if let Some(deps) = self.resolve_dependencies(bg_id, &blueprint, resources) {
+        if let Some(deps) = self.resolve_dependencies(&blueprint, resources) {
             self.blueprints.insert(*bg_id, blueprint.clone());
             
-            self.check_inc_bgl(&layout_id);
+            self.add_layout_dependent(&layout_id, &bg_id.into());
+            blueprint.bindings.iter().for_each(|entry| {
+                resources.add_dependent(&entry.target, bg_id);
+            });
 
             let gpu = self.gpu.clone();
             let policy = blueprint.hold_policy.unwrap_or(global_hp);
@@ -216,18 +197,12 @@ impl BindGroupRegistry {
     /// Fetches bind group dependencies if they are ready. If at least one dependency is not yet ready, None is returned
     fn resolve_dependencies(
         &self,
-        bg_id: &BindGroupId,
         blueprint: &BindGroupBlueprint,
         resources: &GpuResources,
     ) -> Option<BindGroupDependencies> {
         let targets = blueprint.bindings
             .iter()
-            .map(|entry| {
-                let mut resolved = entry.resolve(resources)?;
-                resolved.target.add_dependent(*bg_id);
-
-                Some(resolved)
-            })
+            .map(|entry| Some(entry.resolve(resources)?))
             .collect::<Option<Vec<_>>>()?;
         
         let layout_id = blueprint.layout.create_id();

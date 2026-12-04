@@ -7,7 +7,7 @@ use crate::{context::*, blueprints::*};
 pub(crate) struct PipelineRegistry {
     gpu: GpuHandle,
     pip_handles: ResourceHandler<PipelineId, PipelineHandle, String>,
-    shader_handles: ResourceHandler<ShaderId, ShaderHandle, String>,
+    shader_handles: ResourceHandler<ShaderId, GpuDependency<wgpu::ShaderModule>, String>,
     pip_bps: HashMap<PipelineId, Pipeline>,
     deferred: HashMap<PipelineId, Pipeline>,
     valid_pips: RefCell<HashSet<PipelineId>>
@@ -47,10 +47,6 @@ impl PipelineRegistry {
 
         self.shader_handles.request(id.clone(), Task::io_bound(config, async move {
             gpu.create_shader_module(&shader_program)
-                .map(|module| ShaderHandle { 
-                    inner: module, 
-                    dependents: RefCell::new(HashSet::new()),
-                })
         }));
 
         id
@@ -73,7 +69,7 @@ impl PipelineRegistry {
     pub fn remove_pipeline(&mut self, pip_id: &PipelineId, bgs: &mut BindGroupRegistry) {
         if let Some(blueprint) = self.pip_bps.remove(pip_id) {
             for layout_id in blueprint.bg_layouts().iter() {
-                bgs.check_dec_bgl(layout_id);
+                bgs.remove_layout_dependent(layout_id, &pip_id.into());
             }
 
             match blueprint {
@@ -101,9 +97,11 @@ impl PipelineRegistry {
     /// This also invalidates and removes all pipelines that used the shader.
     pub fn remove_shader(&mut self, shader_id: &ShaderId, bgs: &mut BindGroupRegistry) {
         if let Some(shader_handle) = self.shader_handles.remove(shader_id) {
-            for pip_id in shader_handle.dependents.into_inner() {
-                self.remove_pipeline(&pip_id, bgs);
-            }
+            shader_handle.drain_iter(|dep| {
+                if let Some(pip_id) = dep.as_pipeline() {
+                    self.remove_pipeline(&pip_id, bgs);
+                }
+            });
         }
     }
 
@@ -120,10 +118,10 @@ impl PipelineRegistry {
 
         match self.pip_bps.get(pip_id)? {
             Pipeline::Render(render_bp) => {
-                self.resolve_render_deps(pip_id, render_bp, bgs)?;
+                self.resolve_render_deps(render_bp, bgs)?;
             }
             Pipeline::Compute(compute_bp) => {
-                self.resolve_compute_deps(pip_id, compute_bp, bgs)?;
+                self.resolve_compute_deps(compute_bp, bgs)?;
             }
         }
 
@@ -141,6 +139,14 @@ impl PipelineRegistry {
         self.pip_handles.is_requested(pip_id)
     }
 
+    /// Add a pipeline to a shader's dependent set
+    pub fn add_shader_dependent(&self, shader_id: &ShaderId, pip_id: &PipelineId) {
+        self.shader_handles.get(shader_id)
+            .map(|handle| {
+                handle.add_dependent(pip_id.into());
+            });
+    }
+
     /// Try requesting a new pipeline tied to the provided id.
     fn try_request(
         &mut self,
@@ -151,10 +157,15 @@ impl PipelineRegistry {
     ) {
         match &blueprint {
             Pipeline::Render(render_bp) => {
-                if let Some(deps) = self.resolve_render_deps(pip_id, render_bp, bgs) {
+                if let Some(deps) = self.resolve_render_deps(render_bp, bgs) {
                     self.pip_bps.insert(*pip_id, blueprint.clone());
                     for layout_id in render_bp.bg_layouts.iter() {
-                        bgs.check_inc_bgl(layout_id);
+                        bgs.add_layout_dependent(layout_id, &pip_id.into());
+                    }
+
+                    self.add_shader_dependent(&render_bp.ty.vertex_shader.id, pip_id);
+                    if let Some(f_shader) = &render_bp.ty.fragment_shader {
+                        self.add_shader_dependent(&f_shader.id, pip_id);
                     }
                     
                     let gpu = self.gpu.clone();
@@ -172,11 +183,12 @@ impl PipelineRegistry {
                 }
             }
             Pipeline::Compute(compute_bp) => {
-                if let Some(deps) = self.resolve_compute_deps(pip_id, compute_bp, bgs) {
+                if let Some(deps) = self.resolve_compute_deps(compute_bp, bgs) {
                     self.pip_bps.insert(*pip_id, blueprint.clone());
                     for layout_id in compute_bp.bg_layouts.iter() {
-                        bgs.check_inc_bgl(layout_id);
+                        bgs.add_layout_dependent(layout_id, &pip_id.into());
                     }
+                    self.add_shader_dependent(&compute_bp.ty.shader.id, pip_id);
 
                     let gpu = self.gpu.clone();
                     let pip_bp = compute_bp.clone();
@@ -200,29 +212,26 @@ impl PipelineRegistry {
     /// If the dependent count reaches zero, the shader is removed from the registry.
     fn remove_shader_with_dependent(&mut self, shader_id: &ShaderId, pip_id: &PipelineId) {
         if let Some(shader_handle) = self.shader_handles.get(shader_id) {
-            shader_handle.dependents.borrow_mut().remove(pip_id);
-            if shader_handle.dependents.borrow().is_empty() {
+            let remove_shader = shader_handle.remove_dependent(&GpuDependent::Pipeline(*pip_id));
+            if remove_shader {
                 self.shader_handles.remove(shader_id);
             }
         }
     }
 
     /// Adds a pipeline to the dependent set of a shader, then returns a clone of the shader handle.
-    fn clone_shader_handle(&self, shader_id: &ShaderId, pip_id: &PipelineId) -> Option<ShaderHandle> {
-        self.shader_handles.get(shader_id).map(|handle| {
-            handle.dependents.borrow_mut().insert(*pip_id);
-            handle.clone()
-        })
+    fn clone_shader_handle(&self, shader_id: &ShaderId) -> Option<GpuDependency<wgpu::ShaderModule>> {
+        Some(self.shader_handles.get(shader_id)?.clone())
     }
 
     /// Resolves the dependencies of a render pipeline given it's `blueprint` and a `BindGroupRegistry`
     ///
     /// Returns `None` if at least one dependency doesn't resolve.
-    fn resolve_render_deps(&self, pip_id: &PipelineId, blueprint: &PipelineBlueprint<Render>, bgs: &BindGroupRegistry) -> Option<RenderPipelineDependencies> {        
+    fn resolve_render_deps(&self, blueprint: &PipelineBlueprint<Render>, bgs: &BindGroupRegistry) -> Option<RenderPipelineDependencies> {        
         let layouts = self.resolve_layouts(&blueprint.bg_layouts, bgs)?;
 
         let v_shader = &blueprint.ty.vertex_shader;
-        let v_handle = self.clone_shader_handle(&v_shader.id, pip_id)?;
+        let v_handle = self.clone_shader_handle(&v_shader.id)?;
 
         let vertex_shader = ResolvedShaderProgram {
             handle: v_handle,
@@ -232,7 +241,7 @@ impl PipelineRegistry {
         let fragment_shader = blueprint.ty.fragment_shader
             .as_ref()
             .map_or(None, |f_shader| {
-                self.clone_shader_handle(&f_shader.id, pip_id)
+                self.clone_shader_handle(&f_shader.id)
                     .map(|frag_handle| ResolvedShaderProgram {
                         handle: frag_handle,
                         entry: f_shader.entry.clone()
@@ -249,11 +258,11 @@ impl PipelineRegistry {
     /// Resolves the dependencies of a compute pipeline given it's `blueprint` and a `BindGroupRegistry`.
     /// 
     /// Returns `None` if at least one dependency doesn't resolve.
-    fn resolve_compute_deps(&self, pip_id: &PipelineId,blueprint: &PipelineBlueprint<Compute>, bgs: &BindGroupRegistry) -> Option<ComputePipelineDependencies> {
+    fn resolve_compute_deps(&self, blueprint: &PipelineBlueprint<Compute>, bgs: &BindGroupRegistry) -> Option<ComputePipelineDependencies> {
         let layouts = self.resolve_layouts(&blueprint.bg_layouts, bgs)?;
 
         let compute_shader = &blueprint.ty.shader;
-        let shader_handle = self.clone_shader_handle(&compute_shader.id, pip_id)?;
+        let shader_handle = self.clone_shader_handle(&compute_shader.id)?;
         let shader = ResolvedShaderProgram {
             handle: shader_handle,
             entry: compute_shader.entry.clone()
@@ -263,14 +272,9 @@ impl PipelineRegistry {
     }
 
     /// Returns the resolved `wgpu::BindGroupLayout`s that map to the provided set of `LayoutId`s, and `None` if at least one layout doesn't resolve.
-    fn resolve_layouts(&self, layouts: &Vec<LayoutId>, bgs: &BindGroupRegistry) -> Option<Vec<wgpu::BindGroupLayout>> {
-        let resolved: Vec<_> = layouts
-            .iter()
-            .map_while(|id| {
-                Some(bgs.get_layout(id)?.clone())
-            })
-            .collect();
-
-        Some(resolved)
+    fn resolve_layouts(&self, layouts: &Vec<LayoutId>, bgs: &BindGroupRegistry) -> Option<Vec<GpuDependency<wgpu::BindGroupLayout>>> {
+        layouts.iter()
+            .map(|id| bgs.get_layout(id).cloned())
+            .collect::<Option<Vec<_>>>()
     }
 }

@@ -1,4 +1,4 @@
-use crate::{Computed, GpuContext, TextureDimensions, TextureBlueprint, TextureHandle};
+use crate::{Computed, GpuContext, GpuDependency, TextureBlueprint, TextureDimensions, TextureHandle};
 
 /// Represents color and depth attachments onto a `Canvas`.
 pub trait RenderAttachment {
@@ -48,7 +48,7 @@ pub struct RenderAttachmentConfig {
 
 impl RenderAttachmentConfig {
     /// Creates a new texture handle from this config's blueprint with the provided dimensions.
-    pub(crate) fn create_handle(&self, width: u32, height: u32, context: &GpuContext) -> TextureHandle {
+    pub(crate) fn create_handle(&self, width: u32, height: u32, context: &GpuContext) -> GpuDependency<TextureHandle> {
         let dim = self.dims.as_tex_dims(width, height);
         
         context
@@ -99,7 +99,7 @@ impl RenderAttachmentDimensions {
 #[derive(Debug)]
 pub(crate) struct RenderAttachmentRecord {
     /// The handle to the wgpu texture, view, and extent
-    pub(crate) tex: TextureHandle,
+    pub(crate) tex: GpuDependency<TextureHandle>,
     /// configuration of how the recreate the texture during resizing
     pub(crate) config: RenderAttachmentConfig,
 }

@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashSet, hash::{DefaultHasher, Hash, Hasher}, marker::PhantomData, num::NonZero, ops::Deref};
+use std::{hash::{DefaultHasher, Hash, Hasher}, marker::PhantomData, num::NonZero};
 
 use async_store::HoldPolicy;
 use uuid::Uuid;
@@ -113,23 +113,6 @@ pub trait SamplerType: Send + 'static {
 
     /// Returns the hold policy associated with the sampler, if exists.
     fn hold_policy(&self) -> Option<HoldPolicy>;
-}
-
-/// The handle to a sampler resource, along with its dependent bind groups
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SamplerHandle {
-    /// the raw wgpu sampler resource
-    pub inner: wgpu::Sampler,
-    /// the dependent bind groups that use this sampler
-    pub dependents: RefCell<HashSet<BindGroupId>>,
-}
-
-impl Deref for SamplerHandle {
-    type Target = wgpu::Sampler;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
 }
 
 /// A blueprint for constructing samplers

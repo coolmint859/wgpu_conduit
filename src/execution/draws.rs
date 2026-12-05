@@ -1,11 +1,11 @@
 use std::ops::Range;
 
-use crate::context::{BindGroupId, BufferId, GpuContext, PipelineId};
+use crate::{CommandError, context::{BindGroupId, BufferId, GpuContext, PipelineId}};
 
 /// Represents draw calls that can run in a `DrawCommand`
 pub trait DrawCall {
-    /// Issue this draw call on the provided render pass with the provided context
-    fn invoke(&mut self, pass: &mut wgpu::RenderPass, context: &GpuContext);
+    /// Issues this draw call on the provided render pass with the provided context
+    fn invoke(&mut self, pass: &mut wgpu::RenderPass, context: &GpuContext) -> Result<(), CommandError>;
 }
 
 /// Draws an entity with an indexed or non-indexed draw call
@@ -62,41 +62,32 @@ impl IndexedDraw {
 }
 
 impl DrawCall for IndexedDraw {
-    fn invoke(&mut self, pass: &mut wgpu::RenderPass, context: &GpuContext) {
-        let Some(pipeline) = context.get_pipeline(&self.pip_id).and_then(|pip| pip.to_render()) else { 
-            // println!("[DrawCommand] Failed to validate render pipeline @{:?}", self.pip_id);
-            return; 
-        };
+    fn invoke(&mut self, pass: &mut wgpu::RenderPass, context: &GpuContext) -> Result<(), CommandError> {
+        let pipeline = context
+            .get_pipeline(&self.pip_id)?
+            .to_render()
+            .ok_or(CommandError::MismatchedPipeline)?;
         pass.set_pipeline(&pipeline);
 
         for (idx, bg_id) in self.bind_groups.iter().enumerate() {
-            let Some(bg) = context.get_bind_group(bg_id) else { 
-                // println!("[DrawCommand] Failed to validate bind group @{:?} for render pipeline @{:?}", bg_id, self.pip_id);
-                return; 
-            };
-            pass.set_bind_group(idx as u32, &bg.bind_group, &[]);
+            let bind_group = context.get_bind_group(bg_id)?;
+            pass.set_bind_group(idx as u32, &*bind_group, &[]);
         }
 
         for (idx, vtx_id) in self.vertex_buffers.iter().enumerate() {
-            let Some(buffer) = context.resources.buffers.get(vtx_id) else {
-                // println!("[DrawCommand] Failed to validate vertex buffer @{:?} for render pipeline @{:?}", vtx_id, self.pip_id);
-                return;
-            };
-            pass.set_vertex_buffer(idx as u32, buffer.slice(..));
+            let vtx_buffer = context.get_buffer(vtx_id)?;
+            pass.set_vertex_buffer(idx as u32, vtx_buffer.slice(..));
         }
 
         if let Some((idx_id, idx_fmt)) = self.index_buffer {
-            let Some(buffer) = context.resources.buffers.get(&idx_id) else {
-                // println!("[DrawCommand] Failed to validate index buffer @{:?} for render pipeline @{:?}", idx_id, self.pip_id);
-                return;
-            };
-            // println!("Executing indexed draw call for pipeline #{:?}", self.pip_id);
+            let idx_buffer = context.get_buffer(&idx_id)?;
 
-            pass.set_index_buffer(buffer.slice(..), idx_fmt);
+            pass.set_index_buffer(idx_buffer.slice(..), idx_fmt);
             pass.draw_indexed(self.element_range.clone(), 0, self.instance_range.clone());
         } else {
-            // println!("Executing draw call for pipeline @{:?}", self.pip_id);
             pass.draw(self.element_range.clone(), self.instance_range.clone());
         }
+
+        Ok(())
     }
 }

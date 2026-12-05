@@ -1,5 +1,5 @@
 use std::{cell::RefCell, collections::{HashMap, HashSet}};
-use async_store::{HoldPolicy, ResourceHandler, Task, TaskConfig};
+use async_store::{HoldPolicy, ResourceError, ResourceHandler, Task, TaskConfig};
 
 use crate::{context::*, blueprints::*};
 
@@ -105,18 +105,13 @@ impl PipelineRegistry {
         }
     }
 
-    /// Returns `true` if the shader mapped to `id` is ready, `false` otherwise.
-    pub fn is_shader_ready(&self, id: &ShaderId) -> bool {
-        self.shader_handles.get(id).is_some()
-    }
-
-    /// Validates and returns a pipeline handle corresponding to the id if it passes
-    pub fn get_pipeline(&self, pip_id: &PipelineId, bgs: &BindGroupRegistry) -> Option<&PipelineHandle> {
+    /// Validates and returns a pipeline handle corresponding to `pip_id` if it passes
+    pub fn get_pipeline(&self, pip_id: &PipelineId, bgs: &BindGroupRegistry) -> Result<&PipelineHandle, ResourceError> {
         if self.valid_pips.borrow().contains(pip_id) {
-            return self.pip_handles.get(pip_id);
+            return self.pip_handles.get_with_result(pip_id);
         }
 
-        match self.pip_bps.get(pip_id)? {
+        match self.pip_bps.get(pip_id).ok_or(ResourceError::Missing)? {
             Pipeline::Render(render_bp) => {
                 self.resolve_render_deps(render_bp, bgs)?;
             }
@@ -126,7 +121,7 @@ impl PipelineRegistry {
         }
 
         self.valid_pips.borrow_mut().insert(*pip_id);
-        self.pip_handles.get(pip_id)
+        self.pip_handles.get_with_result(pip_id)
     }
 
     /// Marks the pipeline corresponding to the provided id as accessed.
@@ -157,7 +152,7 @@ impl PipelineRegistry {
     ) {
         match &blueprint {
             Pipeline::Render(render_bp) => {
-                if let Some(deps) = self.resolve_render_deps(render_bp, bgs) {
+                if let Ok(deps) = self.resolve_render_deps(render_bp, bgs) {
                     self.pip_bps.insert(*pip_id, blueprint.clone());
                     for layout_id in render_bp.bg_layouts.iter() {
                         bgs.add_layout_dependent(layout_id, &pip_id.into());
@@ -183,7 +178,7 @@ impl PipelineRegistry {
                 }
             }
             Pipeline::Compute(compute_bp) => {
-                if let Some(deps) = self.resolve_compute_deps(compute_bp, bgs) {
+                if let Ok(deps) = self.resolve_compute_deps(compute_bp, bgs) {
                     self.pip_bps.insert(*pip_id, blueprint.clone());
                     for layout_id in compute_bp.bg_layouts.iter() {
                         bgs.add_layout_dependent(layout_id, &pip_id.into());
@@ -219,36 +214,30 @@ impl PipelineRegistry {
         }
     }
 
-    /// Adds a pipeline to the dependent set of a shader, then returns a clone of the shader handle.
-    fn clone_shader_handle(&self, shader_id: &ShaderId) -> Option<GpuDependency<wgpu::ShaderModule>> {
-        Some(self.shader_handles.get(shader_id)?.clone())
-    }
-
     /// Resolves the dependencies of a render pipeline given it's `blueprint` and a `BindGroupRegistry`
     ///
     /// Returns `None` if at least one dependency doesn't resolve.
-    fn resolve_render_deps(&self, blueprint: &PipelineBlueprint<Render>, bgs: &BindGroupRegistry) -> Option<RenderPipelineDependencies> {        
+    fn resolve_render_deps(&self, blueprint: &PipelineBlueprint<Render>, bgs: &BindGroupRegistry) -> Result<RenderPipelineDependencies, ResourceError> {        
         let layouts = self.resolve_layouts(&blueprint.bg_layouts, bgs)?;
 
         let v_shader = &blueprint.ty.vertex_shader;
-        let v_handle = self.clone_shader_handle(&v_shader.id)?;
+        let v_handle = self.shader_handles.get_with_result(&v_shader.id)?.clone();
 
         let vertex_shader = ResolvedShaderProgram {
             handle: v_handle,
             entry: v_shader.entry.clone()
         };
 
-        let fragment_shader = blueprint.ty.fragment_shader
-            .as_ref()
-            .map_or(None, |f_shader| {
-                self.clone_shader_handle(&f_shader.id)
-                    .map(|frag_handle| ResolvedShaderProgram {
-                        handle: frag_handle,
-                        entry: f_shader.entry.clone()
-                    })
-            });
+        let fragment_shader = if let Some(f_shader) = &blueprint.ty.fragment_shader {
+            let f_handle = self.shader_handles.get_with_result(&f_shader.id)?;
 
-        Some(RenderPipelineDependencies {
+            Some(ResolvedShaderProgram {
+                handle: f_handle.clone(),
+                entry: f_shader.entry.clone()
+            })
+        } else { None };
+
+        Ok(RenderPipelineDependencies {
             layouts,
             vertex_shader,
             fragment_shader
@@ -258,23 +247,27 @@ impl PipelineRegistry {
     /// Resolves the dependencies of a compute pipeline given it's `blueprint` and a `BindGroupRegistry`.
     /// 
     /// Returns `None` if at least one dependency doesn't resolve.
-    fn resolve_compute_deps(&self, blueprint: &PipelineBlueprint<Compute>, bgs: &BindGroupRegistry) -> Option<ComputePipelineDependencies> {
+    fn resolve_compute_deps(&self, blueprint: &PipelineBlueprint<Compute>, bgs: &BindGroupRegistry) -> Result<ComputePipelineDependencies, ResourceError> {
         let layouts = self.resolve_layouts(&blueprint.bg_layouts, bgs)?;
 
         let compute_shader = &blueprint.ty.shader;
-        let shader_handle = self.clone_shader_handle(&compute_shader.id)?;
+        let shader_handle = self.shader_handles.get_with_result(&compute_shader.id)?.clone();
         let shader = ResolvedShaderProgram {
             handle: shader_handle,
             entry: compute_shader.entry.clone()
         };
 
-        Some(ComputePipelineDependencies { layouts, shader })
+        Ok(ComputePipelineDependencies { layouts, shader })
     }
 
     /// Returns the resolved `wgpu::BindGroupLayout`s that map to the provided set of `LayoutId`s, and `None` if at least one layout doesn't resolve.
-    fn resolve_layouts(&self, layouts: &Vec<LayoutId>, bgs: &BindGroupRegistry) -> Option<Vec<GpuDependency<wgpu::BindGroupLayout>>> {
+    fn resolve_layouts(
+        &self, 
+        layouts: &Vec<LayoutId>, 
+        bgs: &BindGroupRegistry
+    ) -> Result<Vec<GpuDependency<wgpu::BindGroupLayout>>, ResourceError> {
         layouts.iter()
             .map(|id| bgs.get_layout(id).cloned())
-            .collect::<Option<Vec<_>>>()
+            .collect::<Result<Vec<_>, ResourceError>>()
     }
 }

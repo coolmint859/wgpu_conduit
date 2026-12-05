@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use wgpu_conduit::{Canvas, DepthLoadOp, DrawCommand, GpuContext, MultiBufferExecutor, StandardDepth};
+use wgpu_conduit::{Canvas, DepthLoadOp, DrawCommand, GpuContext, FrameExecutor, StandardDepth};
 use winit::{application::ApplicationHandler, dpi::{PhysicalSize, Size}, event::WindowEvent, event_loop::{ActiveEventLoop, ControlFlow, EventLoop}, keyboard::{KeyCode, PhysicalKey}, window::{WindowAttributes, WindowId}};
 
 mod cube;
@@ -51,7 +51,7 @@ impl App {
         );
 
         cube.render(&mut draw_cmd);
-        MultiBufferExecutor::execute_draw(draw_cmd, &mut graphics.context);
+        FrameExecutor::execute_draw(draw_cmd, &mut graphics.context);
 
         frame.present();
     }

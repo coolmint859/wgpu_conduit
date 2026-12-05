@@ -1,4 +1,4 @@
-use wgpu_conduit::{Canvas, DrawCommand, MultiBufferExecutor, PipelineBlueprint, ShaderProgram, blueprints::{BufferBlueprint, BufferSource, VertexBufferLayout, VertexLayout}, context::{BufferId, GpuContext, PipelineId}, execution::IndexedDraw};
+use wgpu_conduit::{Canvas, DrawCommand, FrameExecutor, PipelineBlueprint, ShaderProgram, blueprints::{BufferBlueprint, BufferSource, VertexBufferLayout, VertexLayout}, context::{BufferId, GpuContext, PipelineId}, execution::IndexedDraw};
 use winit::{application::ApplicationHandler, dpi::{PhysicalSize, Size}, event::WindowEvent, event_loop::{ActiveEventLoop, ControlFlow, EventLoop}, window::{WindowAttributes, WindowId}};
 
 /// Container for the gpu context and rendering canvas
@@ -99,7 +99,7 @@ impl App {
         );
 
         triangle.render(&mut draw_cmd);
-        MultiBufferExecutor::execute_draw(draw_cmd, &mut graphics.context);
+        FrameExecutor::execute_draw(draw_cmd, &mut graphics.context);
 
         frame.present();
     }

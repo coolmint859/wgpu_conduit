@@ -1,10 +1,29 @@
 use core::panic;
 
+use async_store::ResourceError;
+
 use crate::{CanvasFrame, RenderAttachment, execution::DrawCall, context::{BindGroupId, GpuContext, PipelineId}};
+
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub enum CommandError {
+    /// A resource couldn't be resolved before command recording
+    Resource(ResourceError),
+    /// Configured pipeline is the wrong kind for the command type.
+    MismatchedPipeline
+}
+
+impl From<ResourceError> for CommandError {
+    fn from(rsc_err: ResourceError) -> Self {
+        Self::Resource(rsc_err)
+    }
+}
+
 /// Represents commands that can submitted and recorded by an Executor implementation.
 pub trait GpuCommand {
     /// Record this command using the provided encoder in the provided context
-    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, context: &GpuContext);
+    /// 
+    /// Returns an `ResourceError` if the recording failed
+    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, context: &GpuContext) -> Result<(), CommandError>;
 }
 
 /// A color attachment for use in a `DrawCommand`.
@@ -161,7 +180,7 @@ impl DrawCommand {
 }
 
 impl GpuCommand for DrawCommand {
-    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, context: &GpuContext) {
+    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, context: &GpuContext) -> Result<(), CommandError>{
         let mut color_attachments = Vec::new();
         for atm in &mut self.color_attachments {
             color_attachments.push(Some(atm.into_desc()))
@@ -180,8 +199,10 @@ impl GpuCommand for DrawCommand {
         });
 
         for mut drawable in std::mem::take(&mut self.draw_calls) {
-            drawable.invoke(&mut render_pass, context);
+            drawable.invoke(&mut render_pass, context)?;
         }
+
+        Ok(())
     }
 }
 
@@ -209,27 +230,27 @@ impl ComputeCommand {
 }
 
 impl GpuCommand for ComputeCommand {
-    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, context: &GpuContext) {
+    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, context: &GpuContext) -> Result<(), CommandError> {
         let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Compute Pass"),
             ..Default::default()
         });
 
-        let Some(pipeline) = context.get_pipeline(&self.pip_id).and_then(|pip| pip.to_compute()) else {
-            // println!("[ComputeCommand] Failed to validate compute pipeline @{:?}", info.pipeline_id);
-            return; 
-        };
+        let pipeline = context
+            .get_pipeline(&self.pip_id)?
+            .to_compute()
+            .ok_or(CommandError::MismatchedPipeline)?;
+        
         compute_pass.set_pipeline(&pipeline);
 
         for (idx, bg_id) in self.bind_groups.iter().enumerate() {
-            let Some(bg) = context.get_bind_group(bg_id) else { 
-                // println!("[ComputeCommand] Failed to validate bind group @{:?} for compute pipeline @{:?}", bg_id, info.pipeline_id);
-                return; 
-            };
-            compute_pass.set_bind_group(idx as u32, &bg.bind_group, &[]);
+            let bind_group = context.get_bind_group(bg_id)?;
+            compute_pass.set_bind_group(idx as u32, &*bind_group, &[]);
         }
 
         let (wx, wy, wz) = self.workgroups;
         compute_pass.dispatch_workgroups(wx, wy, wz);
+
+        Ok(())
     }
 }

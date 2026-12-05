@@ -1,6 +1,6 @@
 use std::{hash::{DefaultHasher, Hash, Hasher}, num::NonZero};
 
-use async_store::HoldPolicy;
+use async_store::{HoldPolicy, ResourceError};
 use uuid::Uuid;
 
 use crate::context::*;
@@ -15,22 +15,31 @@ pub enum BindingTarget {
 
 impl BindingTarget {
     /// Resolves the target id into a `ResolvedTarget`, if available. Marks the resource as accessed.
-    pub(crate) fn resolve(&self, resources: &GpuResources) -> Option<ResolvedTarget> {
+    pub(crate) fn resolve(&self, resources: &BtsRegistry) -> Result<ResolvedTarget, ResourceError> {
         match &self {
             BindingTarget::Buffer(id) => {
-                resources.buffers.get(id).cloned().map(ResolvedTarget::Buffer)
+                resources.buffers
+                    .get_with_result(id)
+                    .cloned()
+                    .map(ResolvedTarget::Buffer)
             }
             BindingTarget::Texture(id) => {
-                resources.textures.get(id).cloned().map(ResolvedTarget::Texture)
+                resources.textures
+                    .get_with_result(id)
+                    .cloned()
+                    .map(ResolvedTarget::Texture)
             }
             BindingTarget::Sampler(id) => {
-                resources.samplers.get(id).cloned().map(ResolvedTarget::Sampler)
+                resources.samplers
+                    .get_with_result(id)
+                    .cloned()
+                    .map(ResolvedTarget::Sampler)
             }
         }
     }
 
     /// Marks the resource mapped to the target id as accessed.
-    pub(crate) fn mark_accessed(&self, resources: &GpuResources) {
+    pub(crate) fn mark_accessed(&self, resources: &BtsRegistry) {
         match &self {
             BindingTarget::Buffer(id) => resources.buffers.mark_accessed(id),
             BindingTarget::Texture(id) => resources.textures.mark_accessed(id),
@@ -95,7 +104,7 @@ pub struct GroupEntry {
 
 impl GroupEntry {
     /// Resolves this `GroupEntry` into a `ResolvedEntry`
-    pub(crate) fn resolve(&self, resources: &GpuResources) -> Option<ResolvedEntry> {
+    pub(crate) fn resolve(&self, resources: &BtsRegistry) -> Result<ResolvedEntry, ResourceError> {
         self.target.resolve(resources).map(|rt| {
             ResolvedEntry { target: rt, slot: self.slot }
         })

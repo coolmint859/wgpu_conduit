@@ -1,5 +1,5 @@
 use std::{cell::RefCell, collections::{HashMap, HashSet}, ops::Deref};
-use async_store::{HoldPolicy, ResourceHandler, Task, TaskConfig};
+use async_store::{HoldPolicy, ResourceError, ResourceHandler, Task, TaskConfig};
 
 use crate::{gpu::GpuHandle, context::*, blueprints::*};
 
@@ -62,7 +62,7 @@ impl BindGroupRegistry {
     }
 
     /// Request a new bind group
-    pub fn request_bg(&mut self, blueprint: BindGroupBlueprint, resources: &GpuResources, global_hp: HoldPolicy) -> BindGroupIdPair {
+    pub fn request_bg(&mut self, blueprint: BindGroupBlueprint, resources: &BtsRegistry, global_hp: HoldPolicy) -> BindGroupIdPair {
         let bg_id = blueprint.create_id();
         let layout_id = blueprint.layout.create_id();
         
@@ -75,7 +75,7 @@ impl BindGroupRegistry {
     }
 
     /// sync the registry and process deferred groups
-    pub fn sync(&mut self, resources: &GpuResources, global_hp: HoldPolicy) {
+    pub fn sync(&mut self, resources: &BtsRegistry, global_hp: HoldPolicy) {
         self.layout_handles.sync();
         self.bg_handles.sync();
 
@@ -98,22 +98,22 @@ impl BindGroupRegistry {
     /// Returns a refernce to the `wgpu::BindGroupLayout` matching the provided `LayoutId`.
     /// 
     /// This marks the layout as accessed. However since layout lifetimes are based on reference counting and not TTL, this doesn't matter much.
-    pub fn get_layout(&self, layout_id: &LayoutId) -> Option<&GpuDependency<wgpu::BindGroupLayout>> {
-        self.layout_handles.get(layout_id)
+    pub fn get_layout(&self, layout_id: &LayoutId) -> Result<&GpuDependency<wgpu::BindGroupLayout>, ResourceError> {
+        self.layout_handles.get_with_result(layout_id)
     }
 
     /// Validates and returns a bind group corresponding to the id if it passes
-    pub fn get_bindgroup(&self, bg_id: &BindGroupId, resources: &GpuResources) -> Option<BindGroupHandle> {
+    pub fn get_bindgroup(&self, bg_id: &BindGroupId, resources: &BtsRegistry) -> Result<BindGroupHandle, ResourceError> {
         if self.valid_bgs.borrow().contains(bg_id) {
             self.mark_dependencies_accessed(bg_id, resources);
-            return self.bg_handles.get(bg_id).cloned();
+            return self.bg_handles.get_with_result(bg_id).cloned();
         }
 
-        let blueprint = self.blueprints.get(bg_id)?.clone();
+        let blueprint = self.blueprints.get(bg_id).ok_or(ResourceError::Missing)?;
         self.resolve_dependencies(&blueprint, &resources)?;
 
         self.valid_bgs.borrow_mut().insert(*bg_id);
-        self.bg_handles.get(bg_id).cloned()
+        self.bg_handles.get_with_result(bg_id).cloned()
     }
 
     /// Returns the binding targets of a bind group
@@ -153,12 +153,12 @@ impl BindGroupRegistry {
     fn try_request_bg(
         &mut self, 
         blueprint: BindGroupBlueprint,
-        resources: &GpuResources,
+        resources: &BtsRegistry,
         global_hp: HoldPolicy,
         bg_id: &BindGroupId,
     ) {
         let layout_id = blueprint.layout.create_id();
-        if let Some(deps) = self.resolve_dependencies(&blueprint, resources) {
+        if let Ok(deps) = self.resolve_dependencies(&blueprint, resources) {
             self.blueprints.insert(*bg_id, blueprint.clone());
             
             self.add_layout_dependent(&layout_id, &bg_id.into());
@@ -184,7 +184,7 @@ impl BindGroupRegistry {
     }
 
     /// Mark the bind group and dependencies as accessed.
-    pub fn mark_bg_accessed(&self, bg_id: &BindGroupId, resources: &GpuResources) {
+    pub fn mark_bg_accessed(&self, bg_id: &BindGroupId, resources: &BtsRegistry) {
         self.bg_handles.mark_accessed(bg_id);
         self.mark_dependencies_accessed(bg_id, resources);
     }
@@ -198,20 +198,20 @@ impl BindGroupRegistry {
     fn resolve_dependencies(
         &self,
         blueprint: &BindGroupBlueprint,
-        resources: &GpuResources,
-    ) -> Option<BindGroupDependencies> {
+        resources: &BtsRegistry,
+    ) -> Result<BindGroupDependencies, ResourceError> {
         let targets = blueprint.bindings
             .iter()
-            .map(|entry| Some(entry.resolve(resources)?))
-            .collect::<Option<Vec<_>>>()?;
+            .map(|entry| Ok(entry.resolve(resources)?))
+            .collect::<Result<Vec<_>, ResourceError>>()?;
         
         let layout_id = blueprint.layout.create_id();
-        let layout = self.layout_handles.get(&layout_id)?.clone();
-        return Some(BindGroupDependencies { layout, entries: targets })
+        let layout = self.layout_handles.get_with_result(&layout_id)?.clone();
+        return Ok(BindGroupDependencies { layout, entries: targets })
     }
 
     /// Marks the dependencies of a bind group as accessed. This is called if a bind group was found to be valid, ensuring the dependencies stay alive for the next frame.
-    fn mark_dependencies_accessed(&self, bg_id: &BindGroupId, resources: &GpuResources) {        
+    fn mark_dependencies_accessed(&self, bg_id: &BindGroupId, resources: &BtsRegistry) {        
         if let Some(blueprint) = self.blueprints.get(bg_id) {
             for binding in &blueprint.bindings {
                 binding.target.mark_accessed(resources);

@@ -51,7 +51,7 @@ impl App {
         );
 
         cube.render(&mut draw_cmd);
-        FrameExecutor::execute_draw(draw_cmd, &mut graphics.context);
+        FrameExecutor::render(draw_cmd, &mut graphics.context);
 
         frame.present();
     }

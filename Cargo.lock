@@ -2508,6 +2508,7 @@ dependencies = [
  "image",
  "indexmap",
  "pollster",
+ "thiserror 2.0.21",
  "tokio",
  "uuid",
  "wgpu",

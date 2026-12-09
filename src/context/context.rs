@@ -314,4 +314,9 @@ impl GpuContext {
         self.pip_registry.mark_pipeline_accessed(pip_id);
         self.pip_registry.is_pipeline_requested(pip_id)
     }
+
+    /// Submit a command recording for gpu execution.
+    pub fn submit_recording(&self, recording: wgpu::CommandBuffer) {
+        self.gpu.queue.submit([recording]);
+    }
 }

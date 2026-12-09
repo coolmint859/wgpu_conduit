@@ -99,7 +99,7 @@ impl App {
         );
 
         triangle.render(&mut draw_cmd);
-        FrameExecutor::execute_draw(draw_cmd, &mut graphics.context);
+        FrameExecutor::render(draw_cmd, &mut graphics.context);
 
         frame.present();
     }

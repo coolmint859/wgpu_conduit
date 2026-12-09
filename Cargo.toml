@@ -30,8 +30,9 @@ image = "0.23"
 uuid = { version = "1.27.0", features = ["v4"]}
 async-store = "0.6.1"
 pollster = "1.0.1"
+thiserror = "2.0.21"
 
 [dev-dependencies]
+indexmap = "2.14.2"
 glam = { version = "0.32.1", features = [ "bytemuck" ]}
 env_logger = "0.10"
-indexmap = "2.14.2"

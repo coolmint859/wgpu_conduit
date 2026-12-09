@@ -1,32 +1,43 @@
 use core::panic;
+use std::fmt::Debug;
 
 use async_store::ResourceError;
+use thiserror::Error;
 
-use crate::{CanvasFrame, RenderAttachment, execution::DrawCall, context::{BindGroupId, GpuContext, PipelineId}};
+use crate::{CanvasFrame, CommandTarget, RenderAttachment, context::{BindGroupId, GpuContext, PipelineId}, execution::DrawCall};
 
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
-pub enum CommandError {
+/// Errors that occur during command dependency resolution
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Error)]
+pub enum ResolveError {
     /// A resource couldn't be resolved before command recording
-    Resource(ResourceError),
-    /// Configured pipeline is the wrong kind for the command type.
-    MismatchedPipeline
+    #[error("resolution failed due to resource error: {:?}", err)]
+    Resource {
+        /// The target resource id
+        target: CommandTarget,
+        /// The specific error that occurred when querying the resource
+        err: ResourceError
+    },
+    /// The configured pipeline does not match the expected type for the command
+    #[error("the pipeline provided for the command mismatches the expected type")]
+    MismatchedPipeline(PipelineId)
 }
 
-impl From<ResourceError> for CommandError {
-    fn from(rsc_err: ResourceError) -> Self {
-        Self::Resource(rsc_err)
-    }
-}
-
-/// Represents commands that can submitted and recorded by an Executor implementation.
-pub trait GpuCommand {
-    /// Record this command using the provided encoder in the provided context
+/// Represents commands that can submitted and recorded by a `GpuExecutor` implementation.
+pub trait GpuCommand: Debug {
+    /// Resolve the resources of this `GpuCommand`.
     /// 
-    /// Returns an `ResourceError` if the recording failed
-    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, context: &GpuContext) -> Result<(), CommandError>;
+    /// An `Ok(())` signals all resources used by this command are ready and it's safe to call `record()`.
+    fn resolve(&mut self, context: &mut GpuContext) -> Result<(), ResolveError>;
+
+    /// Record this command using the provided encoder in the provided `GpuContext`
+    /// 
+    /// It's assumed that upon calling all command resources are ready, however for commands 
+    /// that are unrelated but recorded with the same executor, this isn't strictly necessary.
+    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, context: &GpuContext);
 }
 
 /// A color attachment for use in a `DrawCommand`.
+#[derive(Debug, Clone)]
 pub struct ColorAttachment {
     pub view: wgpu::TextureView,
     pub clear_color: Option<wgpu::Color>
@@ -53,6 +64,7 @@ impl ColorAttachment {
 }
 
 /// A depth attachment for use in a `DrawCommand`.
+#[derive(Debug, Clone)]
 pub struct DepthAttachment {
     pub view: wgpu::TextureView,
     pub op: DepthLoadOp
@@ -83,6 +95,7 @@ impl DepthAttachment {
 }
 
 /// The load operation for a depth attachment.
+#[derive(Debug, Clone)]
 pub enum DepthLoadOp {
     /// Clear the depth texture to the provided value (typically 1.0)
     Clear(f32),
@@ -92,11 +105,14 @@ pub enum DepthLoadOp {
     None,
 }
 
-/// Renders `Drawable` entites to an output view via a wgpu render pass
+/// Renders elements through `DrawCall` implementations using a `wgpu::RenderPass`
+#[derive(Debug)]
 pub struct DrawCommand {
-    /// The set of draw calls to issue when `record()` is called.
+    /// The set of draw calls to issue when recording the command.
     draw_calls: Vec<Box<dyn DrawCall>>,
+    /// The set of color attachments
     color_attachments: Vec<ColorAttachment>,
+    /// The depth/stencil attachment, if any
     depth_attachment: Option<DepthAttachment>,
 }
 
@@ -143,36 +159,43 @@ impl DrawCommand {
         draw_cmd
     }
 
-    pub fn with_draws(mut self, drawables: impl IntoIterator<Item = impl DrawCall + 'static>) -> Self {
-        for draw in drawables {
+    /// Add a set of `DrawCall` implementations to the `DrawCommand`.
+    /// 
+    /// Calls are issued sequentially in insertion order.
+    pub fn with_draws(mut self, draws: impl IntoIterator<Item = impl DrawCall + 'static>) -> Self {
+        for draw in draws {
             self.draw_calls.push(Box::new(draw));
         }
         self
     }
 
-    /// Add a Drawable item into the draw command
-    pub fn with_draw(mut self, drawable: impl DrawCall + 'static) -> Self {
-        self.add_draw(drawable);
+    /// Add a `DrawCall` into the `DrawCommand`.
+    /// 
+    /// Calls are issued sequentially in insertion order.
+    pub fn with_draw(mut self, draw: impl DrawCall + 'static) -> Self {
+        self.add_draw(draw);
         self
     }
 
-    /// Add a Drawable item into the draw command
-    pub fn add_draw(&mut self, drawable: impl DrawCall + 'static) {
-        self.draw_calls.push(Box::new(drawable));
+    /// Add a `DrawCall` into the `DrawCommand`.
+    /// 
+    /// Calls are issued sequentially in insertion order.
+    pub fn add_draw(&mut self, draw: impl DrawCall + 'static) {
+        self.draw_calls.push(Box::new(draw));
     }
 
-    /// Returns true if at least one drawable was added to the command, false otherwise
+    /// Returns `true` if at least one `DrawCall` was added to the `DrawCommand`, `false` otherwise
     pub fn has_draws(&self) -> bool {
         return !self.draw_calls.is_empty()
     }
 
-    /// Add a color attachment to the draw command
+    /// Add a `ColorAttachment` to the `DrawCommand`
     pub fn with_color_atm(mut self, color: ColorAttachment) -> Self {
         self.color_attachments.push(color);
         self
     }
 
-    /// Add a depth attachment to the draw command
+    /// Add a `DepthAttachment` to the `DrawCommand`
     pub fn with_depth_atm(mut self, depth: DepthAttachment) -> Self {
         self.depth_attachment = Some(depth);
         self
@@ -180,16 +203,23 @@ impl DrawCommand {
 }
 
 impl GpuCommand for DrawCommand {
-    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, context: &GpuContext) -> Result<(), CommandError>{
+    fn resolve(&mut self, context: &mut GpuContext) -> Result<(), ResolveError> {
+        for draw_call in &mut self.draw_calls {
+            draw_call.resolve(context)?
+        }
+
+        Ok(())
+    }
+
+    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, context: &GpuContext) {
         let mut color_attachments = Vec::new();
         for atm in &mut self.color_attachments {
             color_attachments.push(Some(atm.into_desc()))
         };
 
-        let depth_stencil_attachment = match &self.depth_attachment {
-            Some(atm) => Some(atm.into_desc()),
-            None => None
-        };
+        let depth_stencil_attachment = self.depth_attachment
+            .as_ref()
+            .map(|atm| atm.into_desc());
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Render Pass"),
@@ -198,19 +228,29 @@ impl GpuCommand for DrawCommand {
             ..Default::default()
         });
 
-        for mut drawable in std::mem::take(&mut self.draw_calls) {
-            drawable.invoke(&mut render_pass, context)?;
+        for mut draw_call in std::mem::take(&mut self.draw_calls) {
+            draw_call.invoke(&mut render_pass, context);
         }
-
-        Ok(())
     }
 }
 
+/// The resolved resource targets for a `ComputeCommand`. Created on call to `resolve()`, dopped on call to `record()`
+#[derive(Debug, Clone)]
+pub struct ComputeCommandTargets {
+    /// the compute pipeline used by the `ComputeCommand`
+    pipeline: wgpu::ComputePipeline,
+    /// The bind groups used by the `ComputeCommand`
+    bind_groups: Vec<wgpu::BindGroup>,
+}
+
 /// Dispatches a compute shader to the gpu
+#[derive(Debug, Clone)]
 pub struct ComputeCommand {
     pip_id: PipelineId,
     bind_groups: Vec<BindGroupId>,
     workgroups: (u32, u32, u32),
+
+    resolved_targets: Option<ComputeCommandTargets>,
 }
 
 impl ComputeCommand {
@@ -218,7 +258,8 @@ impl ComputeCommand {
         Self {
             pip_id,
             workgroups,
-            bind_groups: Vec::new()
+            bind_groups: Vec::new(),
+            resolved_targets: None,
         }
     }
 
@@ -230,27 +271,48 @@ impl ComputeCommand {
 }
 
 impl GpuCommand for ComputeCommand {
-    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, context: &GpuContext) -> Result<(), CommandError> {
-        let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("Compute Pass"),
-            ..Default::default()
-        });
-
+    fn resolve(&mut self, context: &mut GpuContext) -> Result<(), ResolveError> {
         let pipeline = context
-            .get_pipeline(&self.pip_id)?
+            .get_pipeline(&self.pip_id)
+            .map_err(|err| 
+                ResolveError::Resource { target: self.pip_id.into(), err }
+            )?
             .to_compute()
-            .ok_or(CommandError::MismatchedPipeline)?;
-        
-        compute_pass.set_pipeline(&pipeline);
+            .ok_or(ResolveError::MismatchedPipeline(self.pip_id))?
+            .clone();
 
-        for (idx, bg_id) in self.bind_groups.iter().enumerate() {
-            let bind_group = context.get_bind_group(bg_id)?;
-            compute_pass.set_bind_group(idx as u32, &*bind_group, &[]);
+        let mut bind_groups = Vec::new();
+        for bg_id in &self.bind_groups {
+            let bind_group = context.get_bind_group(bg_id)
+                .map_err(|err| 
+                    ResolveError::Resource { target: (*bg_id).into(), err }
+                )?;
+            bind_groups.push((*bind_group).clone())
         }
 
-        let (wx, wy, wz) = self.workgroups;
-        compute_pass.dispatch_workgroups(wx, wy, wz);
+        self.resolved_targets = Some(ComputeCommandTargets {
+            pipeline,
+            bind_groups
+        });
 
         Ok(())
+    }
+
+    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, _context: &GpuContext) {
+        if let Some(targets) = self.resolved_targets.take() {
+            let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Compute Pass"),
+                ..Default::default()
+            });
+
+            compute_pass.set_pipeline(&targets.pipeline);
+
+            for (idx, bind_group) in targets.bind_groups.iter().enumerate() {
+                compute_pass.set_bind_group(idx as u32, bind_group, &[]);
+            }
+
+            let (wx, wy, wz) = self.workgroups;
+            compute_pass.dispatch_workgroups(wx, wy, wz);
+        }
     }
 }

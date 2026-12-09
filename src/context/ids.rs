@@ -84,3 +84,36 @@ impl PipelineId {
     /// An uninitialized `PipelineId` (refers to nothing). 
     pub const UNINIT: Self = PipelineId(Uuid::nil());
 }
+
+/// Represents target resources that a `GpuCommand` uses during execution.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub enum CommandTarget {
+    Pipeline(PipelineId),
+    BindGroup(BindGroupId),
+    Buffer(BufferId),
+    Texture(TextureId),
+}
+
+impl From<PipelineId> for CommandTarget {
+    fn from(id: PipelineId) -> Self {
+        Self::Pipeline(id)
+    }
+}
+
+impl From<BindGroupId> for CommandTarget {
+    fn from(id: BindGroupId) -> Self {
+        Self::BindGroup(id)
+    }
+}
+
+impl From<BufferId> for CommandTarget {
+    fn from(id: BufferId) -> Self {
+        Self::Buffer(id)
+    }
+}
+
+impl From<TextureId> for CommandTarget {
+    fn from(id: TextureId) -> Self {
+        Self::Texture(id)
+    }
+}

@@ -46,7 +46,7 @@ pub struct GpuDependency<T> {
     dependents: RefCell<HashSet<GpuDependent>>,
 }
 
-impl<T> GpuDependency<T>{
+impl<T: Clone> GpuDependency<T>{
     pub fn new(resource: T) -> Self {
         Self {
             resource,

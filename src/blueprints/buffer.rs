@@ -213,39 +213,6 @@ impl BufferBlueprint {
         self.usage |= wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
         self
     }
-
-    /// Pads `data` with 0s to align the length to a multiple of `alignment`
-    pub fn pad_bytes(mut data: Vec<u8>, alignment: usize) -> Vec<u8> {
-        let remainder = data.len() % alignment;
-        if remainder > 0 {
-            let padding = alignment - remainder;
-            data.resize(data.len() + padding, 0u8);
-        }
-
-        data
-    }
-
-    /// Rounds `value` to the nearest multiple of `alignment`.
-    pub fn align(mut value: u64, alignment: u64) -> u64 {
-        let remainder = value % alignment;
-        if remainder > 0 {
-            let padding = alignment - remainder;
-            value += padding;
-        }
-
-        value
-    }
-
-    /// Extends a byte vector `data` with 0s up to `capacity`.
-    /// 
-    /// If the length of `data` is already larger than `capacity`, this method does nothing.
-    pub fn extend_bytes(mut data: Vec<u8>, capacity: usize) -> Vec<u8> {
-        if capacity - data.len() > 0 {
-            data.resize(capacity, 0u8);
-        }
-
-        return data;
-    }
 }
 
 impl GpuResource for BufferBlueprint {
@@ -256,7 +223,7 @@ impl GpuResource for BufferBlueprint {
     }
 }
 
-/// Utility functions for buffer data
+/// Utility functions for processing gpu buffers
 pub mod buffer_utils {
     use crate::Serializable;
 

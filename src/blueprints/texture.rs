@@ -17,6 +17,13 @@ pub struct TextureHandle {
     pub extent: wgpu::Extent3d,
 }
 
+impl TextureHandle {
+    /// Returns a cloned handle of the inner `wgpu::Texture`
+    pub fn clone_inner(&self) -> wgpu::Texture {
+        self.inner.clone()
+    }
+}
+
 impl Deref for TextureHandle {
     type Target = wgpu::TextureView;
 
@@ -26,7 +33,7 @@ impl Deref for TextureHandle {
 }
 
 /// Specifies the dimensions of a texture
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct TextureDimensions {
     pub width: u32,
     pub height: u32, 
@@ -63,6 +70,11 @@ impl TextureDimensions {
             depth_or_array_layers: self.depth,
         }
     }
+
+    /// Returns the number of bytes the dimensions take up.
+    pub fn bytes(&self) -> u32 {
+        self.width * self.height * self.depth
+    }
 }
 
 /// Represents sources for textures, condensing the blueprint into a payload for use during uploading.
@@ -73,8 +85,8 @@ pub trait TextureSource: Send + 'static {
 
 /// Texture source information for creating `wgpu::Textures`
 pub struct TextureSourceInfo {
-    /// Initial texture data. Must match exactly the dimensions and format of the accompanying blueprint.
-    /// If `None`, the texture will be initialized with the default values (usually 0s) according the blueprint format.
+    /// Initial texture data. Must match exactly the specified dimensions and format.
+    /// If `None`, the texture will be initialized with the default values (usually 0s) according the format.
     pub init_data: Option<Vec<u8>>,
     /// The dimensions of the texture. 
     /// 
@@ -93,7 +105,7 @@ impl TextureSource for TextureSourceInfo {
     }
 }
 
-/// A `TextureSource` for textures created from image data
+/// A `TextureSource` for textures created from image data stored on disk.
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct OnDisk {
     /// The path to the image data
@@ -283,17 +295,25 @@ impl GpuResource for TextureBlueprint {
     }
 }
 
+/// Utility functions for processing gpu textures
 pub mod texture_utils {
-    /// Determine the number of bytes per pixel based on the currently set format
-    pub fn bytes_per_pixel(format: wgpu::TextureFormat) -> u32 {
+    /// Returns the number of bytes per pixel needed for a `wgpu::TextureFormat`.
+    /// 
+    /// Returns an error if the format is not supported.
+    pub fn bytes_per_pixel(format: wgpu::TextureFormat) -> Result<u32, String> {
         match format {
-            wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::R8Snorm => 1,
-            wgpu::TextureFormat::Rg8Unorm | wgpu::TextureFormat::Rg8Snorm => 2,
-            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Bgra8UnormSrgb => 4,
-            wgpu::TextureFormat::R32Float => 4,
-            wgpu::TextureFormat::Rgba16Float => 8,
-            wgpu::TextureFormat::Rgba32Float => 16,
-            _ => panic!("Unsupported texture format for automatic layout calculation: {:?}", format),
+            wgpu::TextureFormat::R8Unorm 
+                | wgpu::TextureFormat::R8Snorm => Ok(1),
+            wgpu::TextureFormat::Rg8Unorm 
+                | wgpu::TextureFormat::Rg8Snorm => Ok(2),
+            wgpu::TextureFormat::Rgba8Unorm 
+                | wgpu::TextureFormat::Rgba8UnormSrgb 
+                | wgpu::TextureFormat::Bgra8UnormSrgb
+                | wgpu::TextureFormat::R32Float 
+                | wgpu::TextureFormat::Depth32Float => Ok(4),
+            wgpu::TextureFormat::Rgba16Float => Ok(8),
+            wgpu::TextureFormat::Rgba32Float => Ok(16),
+            _ => Err(format!("Unsupported texture format for automatic layout calculation: {:?}", format)),
         }
     }
 }

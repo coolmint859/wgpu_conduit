@@ -1,39 +1,17 @@
-use core::panic;
 use std::fmt::Debug;
 
-use async_store::ResourceError;
-use thiserror::Error;
+use crate::{CanvasFrame, GpuCommand, GpuContext, RenderAttachment, ResolveError};
 
-use crate::{CanvasFrame, CommandTarget, RenderAttachment, context::{BindGroupId, GpuContext, PipelineId}, execution::DrawCall};
 
-/// Errors that occur during command dependency resolution
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Error)]
-pub enum ResolveError {
-    /// A resource couldn't be resolved before command recording
-    #[error("resolution failed due to resource error: {:?}", err)]
-    Resource {
-        /// The target resource id
-        target: CommandTarget,
-        /// The specific error that occurred when querying the resource
-        err: ResourceError
-    },
-    /// The configured pipeline does not match the expected type for the command
-    #[error("the pipeline provided for the command mismatches the expected type")]
-    MismatchedPipeline(PipelineId)
-}
-
-/// Represents commands that can submitted and recorded by a `GpuExecutor` implementation.
-pub trait GpuCommand: Debug {
-    /// Resolve the resources of this `GpuCommand`.
+/// Represents the set of operations for rendering an element using a `DrawCommand`
+pub trait DrawCall: Debug {
+    /// Resolves the resources used by this `DrawCall`.
     /// 
-    /// An `Ok(())` signals all resources used by this command are ready and it's safe to call `record()`.
-    fn resolve(&mut self, context: &mut GpuContext) -> Result<(), ResolveError>;
+    /// An `Ok(())` signals all required resources are ready and it's safe to call `invoke()`.
+    fn resolve(&mut self, context: &GpuContext) ->  Result<(), ResolveError>;
 
-    /// Record this command using the provided encoder in the provided `GpuContext`
-    /// 
-    /// It's assumed that upon calling all command resources are ready, however for commands 
-    /// that are unrelated but recorded with the same executor, this isn't strictly necessary.
-    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, context: &GpuContext);
+    /// Issues this `DrawCall` on the provided `wgpu::RenderPass` within the provided `GpuContext`
+    fn invoke(&mut self, pass: &mut wgpu::RenderPass, context: &GpuContext);
 }
 
 /// A color attachment for use in a `DrawCommand`.
@@ -230,89 +208,6 @@ impl GpuCommand for DrawCommand {
 
         for mut draw_call in std::mem::take(&mut self.draw_calls) {
             draw_call.invoke(&mut render_pass, context);
-        }
-    }
-}
-
-/// The resolved resource targets for a `ComputeCommand`. Created on call to `resolve()`, dopped on call to `record()`
-#[derive(Debug, Clone)]
-pub struct ComputeCommandTargets {
-    /// the compute pipeline used by the `ComputeCommand`
-    pipeline: wgpu::ComputePipeline,
-    /// The bind groups used by the `ComputeCommand`
-    bind_groups: Vec<wgpu::BindGroup>,
-}
-
-/// Dispatches a compute shader to the gpu
-#[derive(Debug, Clone)]
-pub struct ComputeCommand {
-    pip_id: PipelineId,
-    bind_groups: Vec<BindGroupId>,
-    workgroups: (u32, u32, u32),
-
-    resolved_targets: Option<ComputeCommandTargets>,
-}
-
-impl ComputeCommand {
-    pub fn new(pip_id: PipelineId, workgroups: (u32, u32, u32)) -> Self {
-        Self {
-            pip_id,
-            workgroups,
-            bind_groups: Vec::new(),
-            resolved_targets: None,
-        }
-    }
-
-    /// Add a set of bind groups to the draw command
-    pub fn with_bind_groups(mut self, bind_groups: &[BindGroupId]) -> Self {
-        self.bind_groups.extend_from_slice(bind_groups);
-        self
-    }
-}
-
-impl GpuCommand for ComputeCommand {
-    fn resolve(&mut self, context: &mut GpuContext) -> Result<(), ResolveError> {
-        let pipeline = context
-            .get_pipeline(&self.pip_id)
-            .map_err(|err| 
-                ResolveError::Resource { target: self.pip_id.into(), err }
-            )?
-            .to_compute()
-            .ok_or(ResolveError::MismatchedPipeline(self.pip_id))?
-            .clone();
-
-        let mut bind_groups = Vec::new();
-        for bg_id in &self.bind_groups {
-            let bind_group = context.get_bind_group(bg_id)
-                .map_err(|err| 
-                    ResolveError::Resource { target: (*bg_id).into(), err }
-                )?;
-            bind_groups.push((*bind_group).clone())
-        }
-
-        self.resolved_targets = Some(ComputeCommandTargets {
-            pipeline,
-            bind_groups
-        });
-
-        Ok(())
-    }
-
-    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, _context: &GpuContext) {
-        if let Some(targets) = self.resolved_targets.take() {
-            let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Compute Pass"),
-                ..Default::default()
-            });
-
-            compute_pass.set_pipeline(&targets.pipeline);
-
-            for (idx, bind_group) in targets.bind_groups.iter().enumerate() {
-                compute_pass.set_bind_group(idx as u32, bind_group, &[]);
-            }
-
-            let (wx, wy, wz) = self.workgroups;
-            compute_pass.dispatch_workgroups(wx, wy, wz);
         }
     }
 }

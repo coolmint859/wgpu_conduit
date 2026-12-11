@@ -10,6 +10,13 @@ pub struct BindGroupHandle {
     pub layout_id: LayoutId
 }
 
+impl BindGroupHandle {
+    /// Returns a cloned handle to the inner `wgpuBindGroup`
+    pub(crate) fn clone_inner(&self) -> wgpu::BindGroup {
+        self.bind_group.clone()
+    }
+}
+
 impl Deref for BindGroupHandle {
     type Target = wgpu::BindGroup;
 

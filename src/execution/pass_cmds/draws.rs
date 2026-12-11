@@ -1,21 +1,10 @@
-use std::{fmt::Debug, ops::{Deref, Range}};
+use std::{fmt::Debug, ops::Range};
 
-use crate::{ResolveError, context::{BindGroupId, BufferId, GpuContext, PipelineId}};
-
-/// Represents the set of operations for rendering an element using a `DrawCommand`
-pub trait DrawCall: Debug {
-    /// Resolves the resources used by this `DrawCall`.
-    /// 
-    /// An `Ok(())` signals all required resources are ready and it's safe to call `invoke()`.
-    fn resolve(&mut self, context: &GpuContext) ->  Result<(), ResolveError>;
-
-    /// Issues this `DrawCall` on the provided `wgpu::RenderPass` within the provided `GpuContext`
-    fn invoke(&mut self, pass: &mut wgpu::RenderPass, context: &GpuContext);
-}
+use crate::{DrawCall, ResolveError, cmd_utils, context::{BindGroupId, BufferId, GpuContext, PipelineId}};
 
 /// The resolved resource targets for a `IndexedDraw`. Created on call to `resolve()`, dopped on call to `invoke()`
 #[derive(Debug, Clone)]
-struct IndexedDrawTargets {
+struct ResolvedIndexedDraw {
     /// The render pipeline of the `IndexedDraw` call.
     pipeline: wgpu::RenderPipeline,
     /// The bind groups of the `IndexedDraw` call.
@@ -50,8 +39,8 @@ pub struct IndexedDraw {
     element_range: Range<u32>,
     /// The range of instances to draw with the pipeline.
     instance_range: Range<u32>,
-    /// the targets of a indexed draw call. Set on call to `resolve()`, cleared on call to `invoke()`
-    resolved_targets: Option<IndexedDrawTargets>
+    /// The resolved targets of a indexed draw call. Set on call to `resolve()`, cleared on call to `invoke()`
+    resolved: Option<ResolvedIndexedDraw>
 }
 
 impl IndexedDraw {
@@ -63,7 +52,7 @@ impl IndexedDraw {
             vertex_buffers: Vec::new(),
             index_buffer: None,
             instance_range: 0..1,
-            resolved_targets: None,
+            resolved: None,
         }
     }
 
@@ -94,43 +83,25 @@ impl IndexedDraw {
 
 impl DrawCall for IndexedDraw {
     fn resolve(&mut self, context: &GpuContext) ->  Result<(), ResolveError> {
-        let pipeline = context
-            .get_pipeline(&self.pip_id)
-            .map_err(|err| 
-                ResolveError::Resource { target: self.pip_id.into(), err }
-            )?
-            .to_render()
-            .ok_or(ResolveError::MismatchedPipeline(self.pip_id))?
-            .clone();
+        let pipeline = cmd_utils::fetch_render_pipeline(context, &self.pip_id)?;
 
         let mut bind_groups = Vec::with_capacity(self.bind_groups.len());
         for bg_id in self.bind_groups.iter() {
-            let bind_group = context.get_bind_group(bg_id)
-                .map_err(|err| 
-                    ResolveError::Resource { target: (*bg_id).into(), err }
-                )?;
-            bind_groups.push((&*bind_group).clone());
+            bind_groups.push(cmd_utils::fetch_bind_group(context, bg_id)?);
         }
 
         let mut vertex_buffers = Vec::with_capacity(self.vertex_buffers.len());
         for vtx_id in self.vertex_buffers.iter() {
-            let vtx_buffer = context.get_buffer(vtx_id)
-                .map_err(|err| 
-                    ResolveError::Resource { target: (*vtx_id).into(), err }
-                )?;
-            vertex_buffers.push((vtx_buffer.deref()).clone());
+            vertex_buffers.push(cmd_utils::fetch_buffer(context, vtx_id)?);
         }
 
         let mut index_state = None;
         if let Some((idx_id, idx_fmt)) = self.index_buffer {
-            let idx_buffer = context.get_buffer(&idx_id)
-                .map_err(|err| 
-                    ResolveError::Resource { target: idx_id.into(), err }
-                )?;
-            index_state = Some(((idx_buffer.deref()).clone(), idx_fmt));
+            let idx_buffer = cmd_utils::fetch_buffer(context, &idx_id)?;
+            index_state = Some((idx_buffer, idx_fmt));
         }
 
-        self.resolved_targets = Some(IndexedDrawTargets {
+        self.resolved = Some(ResolvedIndexedDraw {
             pipeline,
             bind_groups,
             vertex_buffers,
@@ -141,7 +112,7 @@ impl DrawCall for IndexedDraw {
     }
 
     fn invoke(&mut self, pass: &mut wgpu::RenderPass, _context: &GpuContext) {
-        if let Some(targets) = self.resolved_targets.take() {
+        if let Some(targets) = self.resolved.take() {
             pass.set_pipeline(&targets.pipeline);
 
             for (idx, bind_group) in targets.bind_groups.iter().enumerate() {

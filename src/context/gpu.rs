@@ -85,7 +85,7 @@ impl GpuHandle {
         let buffer = if let Some(data) = source.data {
             self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(&blueprint.label),
-                contents: &BufferBlueprint::extend_bytes(data, capacity as usize),
+                contents: &buffer_utils::extend_bytes(data, capacity as usize),
                 usage: blueprint.usage
             })
         } else {
@@ -126,7 +126,8 @@ impl GpuHandle {
         });
 
         if let Some(data) = &tex_info.init_data {
-            let pix_bytes = texture_utils::bytes_per_pixel(tex_info.format);
+            let pix_bytes = texture_utils::bytes_per_pixel(tex_info.format)?;
+
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &texture,

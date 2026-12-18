@@ -112,7 +112,7 @@ impl ContextBuilder {
             .request_device(&wgpu::DeviceDescriptor::default())
             .await?;
 
-        let gpu = GpuHandle { instance, adapter, device, queue };
+        let gpu = GpuHandle::new(instance, adapter, device, queue);
 
         Ok(GpuContext::new(gpu, self.global_hp))
     }

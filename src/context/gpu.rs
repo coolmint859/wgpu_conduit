@@ -66,13 +66,22 @@ pub struct ResolvedShaderProgram {
 /// All in all, only use this directly to create resources if you're planning on handling the resource storage and execution layer yourself.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct GpuHandle {
-    pub instance: wgpu::Instance,
-    pub adapter: wgpu::Adapter,
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
+    pub(crate) instance: wgpu::Instance,
+    pub(crate) adapter: wgpu::Adapter,
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
 }
 
 impl GpuHandle {
+    pub fn new(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue
+    ) -> Self {
+        Self { instance, adapter, device, queue }
+    }
+
     pub fn limits(&self) -> wgpu::Limits {
         self.adapter.limits()
     }
@@ -80,7 +89,7 @@ impl GpuHandle {
     /// Create a buffer from the given configuration builder
     pub fn create_buffer(&self, blueprint: BufferBlueprint, source: BufferSource) -> Result<GpuDependency<wgpu::Buffer>, String> {
         let alignment = blueprint.alignment.unwrap_or(4);
-        let capacity = buffer_utils::align(source.capacity, alignment);
+        let capacity = buffer_utils::align_up(source.capacity, alignment);
 
         let buffer = if let Some(data) = source.data {
             self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

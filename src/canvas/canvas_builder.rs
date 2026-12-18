@@ -43,11 +43,12 @@ impl CanvasBuilder {
     where 
         W: SurfaceTarget + Send + Sync + 'static
     {
+        let gpu = context.gpu_handle();
         let surface_target = Arc::new(surface);
         let size = surface_target.dimensions();
         
-        let surface = context.gpu.instance.create_surface(surface_target.clone())?;
-        let surface_caps = surface.get_capabilities(&context.gpu.adapter);
+        let surface = gpu.instance.create_surface(surface_target.clone())?;
+        let surface_caps = surface.get_capabilities(&gpu.adapter);
 
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -59,7 +60,7 @@ impl CanvasBuilder {
             view_formats: vec![],
             desired_maximum_frame_latency: self.frame_latency,
         };
-        surface.configure(&context.gpu.device, &config);
+        surface.configure(&gpu.device, &config);
 
         let attachments = self.attachments
             .into_iter()

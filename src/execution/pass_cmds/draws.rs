@@ -1,6 +1,6 @@
 use std::{fmt::Debug, ops::Range};
 
-use crate::{DrawCall, ResolveError, cmd_utils, context::{BindGroupId, BufferId, GpuContext, PipelineId}};
+use crate::{DrawCall, FrameExecError, cmd_utils, context::{BindGroupId, BufferId, GpuContext, PipelineId}};
 
 /// The resolved resource targets for a `IndexedDraw`. Created on call to `resolve()`, dopped on call to `invoke()`
 #[derive(Debug, Clone)]
@@ -82,22 +82,24 @@ impl IndexedDraw {
 }
 
 impl DrawCall for IndexedDraw {
-    fn resolve(&mut self, context: &GpuContext) ->  Result<(), ResolveError> {
-        let pipeline = cmd_utils::fetch_render_pipeline(context, &self.pip_id)?;
+    fn resolve(&mut self, context: &GpuContext) ->  Result<(), FrameExecError> {
+        self.resolved = None; // reset to None in case resolution fails.
+        
+        let pipeline = cmd_utils::resolve_render_pipeline(context, &self.pip_id)?;
 
         let mut bind_groups = Vec::with_capacity(self.bind_groups.len());
         for bg_id in self.bind_groups.iter() {
-            bind_groups.push(cmd_utils::fetch_bind_group(context, bg_id)?);
+            bind_groups.push(cmd_utils::resolve_bind_group(context, bg_id)?);
         }
 
         let mut vertex_buffers = Vec::with_capacity(self.vertex_buffers.len());
         for vtx_id in self.vertex_buffers.iter() {
-            vertex_buffers.push(cmd_utils::fetch_buffer(context, vtx_id)?);
+            vertex_buffers.push(cmd_utils::resolve_buffer(context, vtx_id)?);
         }
 
         let mut index_state = None;
         if let Some((idx_id, idx_fmt)) = self.index_buffer {
-            let idx_buffer = cmd_utils::fetch_buffer(context, &idx_id)?;
+            let idx_buffer = cmd_utils::resolve_buffer(context, &idx_id)?;
             index_state = Some((idx_buffer, idx_fmt));
         }
 

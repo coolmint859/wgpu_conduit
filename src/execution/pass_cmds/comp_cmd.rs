@@ -1,4 +1,4 @@
-use crate::{BindGroupId, GpuCommand, GpuContext, PipelineId, ResolveError, cmd_utils};
+use crate::{BindGroupId, GpuCommand, GpuContext, PipelineId, FrameExecError, cmd_utils};
 
 /// The resolved resource targets for a `ComputeCommand`. Created on call to `resolve()`, dopped on call to `record()`
 #[derive(Debug, Clone)]
@@ -37,12 +37,14 @@ impl ComputeCommand {
 }
 
 impl GpuCommand for ComputeCommand {
-    fn resolve(&mut self, context: &mut GpuContext) -> Result<(), ResolveError> {
-        let pipeline = cmd_utils::fetch_compute_pipeline(context, &self.pip_id)?;
+    fn resolve(&mut self, context: &mut GpuContext) -> Result<(), FrameExecError> {
+        self.resolved = None; // reset to None in case resolution fails.
+
+        let pipeline = cmd_utils::resolve_compute_pipeline(context, &self.pip_id)?;
 
         let mut bind_groups = Vec::new();
         for bg_id in &self.bind_groups {
-            bind_groups.push(cmd_utils::fetch_bind_group(context, bg_id)?)
+            bind_groups.push(cmd_utils::resolve_bind_group(context, bg_id)?)
         }
 
         self.resolved = Some(ResolvedComputeCommand {

@@ -32,7 +32,7 @@ pub trait GpuResource {
 /// 
 /// This struct makes no assumptions about the data that lives within the resources, meaning that memory management is still up to the user.
 pub struct GpuContext {
-    pub(crate) gpu: GpuHandle,
+    gpu: GpuHandle,
     pub(crate) bts_registry: BtsRegistry,
     pub(crate) bg_registry: BindGroupRegistry,
     pub(crate) pip_registry: PipelineRegistry,
@@ -50,7 +50,7 @@ impl GpuContext {
     /// Create a new `GpuContext` from a `GpuHandle`.
     pub(crate) fn new(gpu: GpuHandle, global_hp: GlobalHoldPolicy) -> Self {
         Self {
-            bts_registry: BtsRegistry::new(),
+            bts_registry: BtsRegistry::new(gpu.clone()),
             bg_registry: BindGroupRegistry::new(gpu.clone()),
             pip_registry: PipelineRegistry::new(gpu.clone()),
             global_hp,
@@ -178,23 +178,11 @@ impl GpuContext {
         self.pip_registry.sync(&self.bg_registry, self.global_hp.pipelines);
     }
 
-    /// Update a buffer with the provided id, if found.
+    /// Update a buffer mapped to the provided id.
     /// 
-    /// Returns an error if the `update` data exceeds the buffer's capacity.
-    pub fn update_buffer(&mut self, id: &BufferId, update: impl BufferUpdate) -> Result<(), String>{
-        if let Some(buffer) = self.bts_registry.buffers.get(id) {
-            let data = update.bytes();
-            let offset = update.offset();
-
-            let update_size = offset + data.len() as u64;
-            if update_size > buffer.size() {
-                return Err("Data payload exceeds the buffer size.".to_string());
-            }
-
-            self.gpu.queue.write_buffer(buffer, offset, data);
-        }
-
-        Ok(())
+    /// Returns an error if the `update` data exceeds the buffer's capacity or the buffer could not be resolved.
+    pub fn update_buffer(&mut self, id: &BufferId, update: impl BufferUpdate) -> Result<(), BufferUpdateError>{
+        self.bts_registry.update_buffer(id, update)
     }
 
     /// Remove a buffer from the context. 
@@ -313,10 +301,5 @@ impl GpuContext {
     pub fn is_pipeline_requested(&self, pip_id: &PipelineId) -> bool {
         self.pip_registry.mark_pipeline_accessed(pip_id);
         self.pip_registry.is_pipeline_requested(pip_id)
-    }
-
-    /// Submit a command recording for gpu execution.
-    pub fn submit_recording(&self, recording: wgpu::CommandBuffer) {
-        self.gpu.queue.submit([recording]);
     }
 }

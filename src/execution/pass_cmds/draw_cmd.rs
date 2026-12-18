@@ -1,6 +1,6 @@
 use std::fmt::Debug;
 
-use crate::{CanvasFrame, GpuCommand, GpuContext, RenderAttachment, ResolveError};
+use crate::{CanvasFrame, GpuCommand, GpuContext, RenderAttachment, FrameExecError};
 
 
 /// Represents the set of operations for rendering an element using a `DrawCommand`
@@ -8,7 +8,7 @@ pub trait DrawCall: Debug {
     /// Resolves the resources used by this `DrawCall`.
     /// 
     /// An `Ok(())` signals all required resources are ready and it's safe to call `invoke()`.
-    fn resolve(&mut self, context: &GpuContext) ->  Result<(), ResolveError>;
+    fn resolve(&mut self, context: &GpuContext) ->  Result<(), FrameExecError>;
 
     /// Issues this `DrawCall` on the provided `wgpu::RenderPass` within the provided `GpuContext`
     fn invoke(&mut self, pass: &mut wgpu::RenderPass, context: &GpuContext);
@@ -181,7 +181,7 @@ impl DrawCommand {
 }
 
 impl GpuCommand for DrawCommand {
-    fn resolve(&mut self, context: &mut GpuContext) -> Result<(), ResolveError> {
+    fn resolve(&mut self, context: &mut GpuContext) -> Result<(), FrameExecError> {
         for draw_call in &mut self.draw_calls {
             draw_call.resolve(context)?
         }

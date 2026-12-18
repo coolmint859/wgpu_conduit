@@ -1,17 +1,50 @@
 use async_store::{ResourceError, ResourceHandler};
+use thiserror::Error;
 
-use crate::{BindGroupId, BindGroupRegistry, BindingTarget, BufferId, GpuDependency, GpuDependent, SamplerId, TextureHandle, TextureId};
+use crate::{BindGroupId, BindGroupRegistry, BindingTarget, BufferId, BufferUpdate, GpuDependency, GpuHandle, SamplerId, TextureHandle, TextureId};
+
+/// Errors that occur during a buffer update
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Error)]
+pub enum BufferUpdateError {
+    /// Buffer failed to be created
+    #[error("buffer failed to be created")]
+    Failed,
+
+    /// Buffer is still pending creation
+    #[error("buffer is still pending creation")]
+    Pending,
+    
+    /// Provided id does not map to a known buffer
+    #[error("provided id does not map to a known buffer")]
+    Missing,
+
+    /// Update size exceeds the buffer's capacity
+    #[error("update size exceeds the buffer's capacity")]
+    ExceedsCapacity,
+}
+
+impl From<ResourceError> for BufferUpdateError {
+    fn from(e: ResourceError) -> Self {
+        match e {
+            ResourceError::Failed => BufferUpdateError::Failed,
+            ResourceError::Pending => BufferUpdateError::Pending,
+            ResourceError::Missing => BufferUpdateError::Missing,
+        }
+    }
+}
 
 /// Keeps track of and validates buffers, textures, and samplers
 pub(crate) struct BtsRegistry {
+    gpu: GpuHandle,
     pub(crate) buffers: ResourceHandler<BufferId, GpuDependency<wgpu::Buffer>, String>,
     pub(crate) textures: ResourceHandler<TextureId, GpuDependency<TextureHandle>, String>,
     pub(crate) samplers: ResourceHandler<SamplerId, GpuDependency<wgpu::Sampler>, String>
 }
 
 impl BtsRegistry {
-    pub fn new() -> Self {
+    pub fn new(gpu: GpuHandle) -> Self {
         Self {
+            gpu,
             buffers: ResourceHandler::new(),
             textures: ResourceHandler::new(),
             samplers: ResourceHandler::new()
@@ -23,17 +56,17 @@ impl BtsRegistry {
         match target {
             BindingTarget::Buffer(id) => {
                 if let Some(buf) = self.buffers.get(id) {
-                    buf.add_dependent(GpuDependent::BindGroup(*bg_id));
+                    buf.add_dependent(bg_id.into());
                 }
             }
             BindingTarget::Texture(id) => {
                 if let Some(tex) = self.textures.get(id) {
-                    tex.add_dependent(GpuDependent::BindGroup(*bg_id));
+                    tex.add_dependent(bg_id.into());
                 }
             }
             BindingTarget::Sampler(id) => {
                 if let Some(samp) = self.samplers.get(id) {
-                    samp.add_dependent(GpuDependent::BindGroup(*bg_id));
+                    samp.add_dependent(bg_id.into());
                 }
             }
         }
@@ -44,17 +77,17 @@ impl BtsRegistry {
         match target {
             BindingTarget::Buffer(id) => {
                 if let Some(buf) = self.buffers.get(id) {
-                    buf.remove_dependent(&GpuDependent::BindGroup(*bg_id));
+                    buf.remove_dependent(&bg_id.into());
                 }
             }
             BindingTarget::Texture(id) => {
                 if let Some(tex) = self.textures.get(id) {
-                    tex.remove_dependent(&GpuDependent::BindGroup(*bg_id));
+                    tex.remove_dependent(&bg_id.into());
                 }
             }
             BindingTarget::Sampler(id) => {
                 if let Some(samp) = self.samplers.get(id) {
-                    samp.remove_dependent(&GpuDependent::BindGroup(*bg_id));
+                    samp.remove_dependent(&bg_id.into());
                 }
             }
         }
@@ -134,6 +167,25 @@ impl BtsRegistry {
             buf.destroy();
         }
         self.buffers.remove(id);
+    }
+
+    /// Update a buffer mapped to the provided id.
+    /// 
+    /// Returns an error if the `update` data exceeds the buffer's capacity or the buffer could not be resolved.
+    pub fn update_buffer<U: BufferUpdate>(&self, buf_id: &BufferId, update: U) -> Result<(), BufferUpdateError> {
+        let buffer = self.get_buffer(buf_id)?;
+
+        let data = update.bytes();
+        let offset = update.offset();
+
+        let update_size = offset + data.len() as u64;
+        if update_size > buffer.size() {
+            return Err(BufferUpdateError::ExceedsCapacity);
+        }
+
+        self.gpu.queue.write_buffer(buffer, offset, data);
+
+        Ok(())
     }
 
     /// sync the internal handlers with the main thread

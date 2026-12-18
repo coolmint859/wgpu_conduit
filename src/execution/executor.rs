@@ -1,88 +1,15 @@
-use std::{fmt::Debug, time::Duration};
+use std::{fmt::Debug, ops::Range, time::Duration};
 
 use async_store::ResourceError;
-use thiserror::Error;
 
-use crate::{BufferId, CommandTarget, ComputeCommand, DrawCommand, PipelineId, TextureDimensions, TextureId, context::GpuContext};
-
-/// Errors that occur while running gpu copy commands.
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Error)]
-pub enum CopyError {
-    /// Resolving the provided `TextureId` failed.
-    #[error("resolving texture for copy operation failed: {:?}", err)]
-    UnresolvedTexture { id: TextureId, err: ResourceError },
-
-    /// Resolving the provided `BufferId` failed.
-    #[error("resolving buffer for copy operation failed: {:?}", err)]
-    UnresolvedBuffer { id: BufferId, err: ResourceError },
-
-    /// The provided texture format is currently unsupported.
-    #[error("the provided texture format for the copy operation is currently unsupported")]
-    UnsupportedFormat(wgpu::TextureFormat),
-
-    /// The provided dimensions of the copy operation is invalid.
-    #[error("the provided dimensions of the copy operation is invalid: ({}, {}, {})", .0.width, .0.height, .0.depth)]
-    InvalidDimensions(TextureDimensions),
-
-    /// The provided buffer's size is too small to use for the copy operation.
-    #[error("expected a buffer of at least size {required}, but was given a buffer of size {actual}")]
-    InvalidBufferSize{ required: u64, actual: u64 },
-}
-
-/// Errors that occur while running a `DrawCommand` or `ComputeCommand`.
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Error)]
-pub enum ResolveError {
-    /// A resource couldn't be resolved before command recording
-    #[error("resolution failed due to resource error: {:?}", err)]
-    Resource {target: CommandTarget, err: ResourceError },
-
-    /// The configured pipeline does not match the expected type for the command
-    #[error("the pipeline provided for the command mismatches the expected type")]
-    MismatchedPipeline(PipelineId),
-
-    /// A copy operation error
-    #[error("copy operation error: {0}")]
-    CopyError(CopyError)
-}
-
-impl From<CopyError> for ResolveError {
-    fn from(e: CopyError) -> Self {
-        Self::CopyError(e)
-    }
-}
-
-/// Errors that occur when running a `GateExecutor`.
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Error)]
-pub enum GateError {
-    /// A resource dependency failed to complete.
-    #[error("the command resource with the provided id failed to complete")]
-    FailedResource(CommandTarget),
-
-    /// A resource dependency does not exist.
-    #[error("the command resource with the provided id could not be found")]
-    MissingResource(CommandTarget),
-
-    /// The configured pipeline does not match the expected type for the command
-    #[error("the pipeline provided for the command mismatches the expected type")]
-    MismatchedPipeline(PipelineId),
-
-    /// Copy operation error
-    #[error("an error occured during a copy operation: {0}")]
-    CopyError(CopyError)
-}
-
-impl From<CopyError> for GateError {
-    fn from(copy_err: CopyError) -> Self {
-        Self::CopyError(copy_err)
-    }
-}
+use crate::{BufferId, BufferMapHandler, ComputeCommand, DrawCommand, GateExecError, FrameExecError, context::GpuContext};
 
 /// Represents commands that can submitted and recorded by a `GpuExecutor` implementation.
 pub trait GpuCommand: Debug {
     /// Resolve the resources of this `GpuCommand` and check for invalid state.
     /// 
     /// An `Ok(())` signals all resources used by this command are ready and it's safe to call `record()`.
-    fn resolve(&mut self, context: &mut GpuContext) -> Result<(), ResolveError>;
+    fn resolve(&mut self, context: &mut GpuContext) -> Result<(), FrameExecError>;
 
     /// Record this command using the provided encoder in the provided `GpuContext`
     /// 
@@ -98,29 +25,30 @@ pub trait GpuCommand: Debug {
 /// State for a command recording operation run by a `GateExecutor`
 pub enum GateRecordingState {
     /// An error occurred during command recording.
-    GateError(GateError),
+    GateError(GateExecError),
     /// A resource required by the command is still pending.
     Pending,
     /// Command recording finished.
     Finished,
 }
 
-impl From<Result<(), ResolveError>> for GateRecordingState {
-    fn from(record_result: Result<(), ResolveError>) -> Self {
+impl From<Result<(), FrameExecError>> for GateRecordingState {
+    fn from(record_result: Result<(), FrameExecError>) -> Self {
         match record_result {
             Err(resolve_err) => {
                 match resolve_err {
-                    ResolveError::Resource { target, err } => {
+                    FrameExecError::Resource { target, err } => {
                         match err {
                             ResourceError::Pending => GateRecordingState::Pending,
-                            ResourceError::Failed => GateRecordingState::GateError(GateError::FailedResource(target)),
-                            ResourceError::Missing => GateRecordingState::GateError(GateError::MissingResource(target))
+                            ResourceError::Failed => GateRecordingState::GateError(GateExecError::FailedResource(target)),
+                            ResourceError::Missing => GateRecordingState::GateError(GateExecError::MissingResource(target))
                         }
                     },
-                    ResolveError::MismatchedPipeline(pip_id) => {
-                        GateRecordingState::GateError(GateError::MismatchedPipeline(pip_id))
+                    FrameExecError::MismatchedPipeline(pip_id) => {
+                        GateRecordingState::GateError(GateExecError::MismatchedPipeline(pip_id))
                     },
-                    ResolveError::CopyError(copy_err) => GateRecordingState::GateError(copy_err.into())
+                    FrameExecError::CopyError(copy_err) => GateRecordingState::GateError(copy_err.into()),
+                    FrameExecError::MapError(map_err) => GateRecordingState::GateError(map_err.into())
                 }
             },
             Ok(()) => GateRecordingState::Finished
@@ -137,26 +65,69 @@ pub enum ErrorPolicy {
     ContinueOnError
 }
 
+/// The `wgpu::PollType` for buffer read operations.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub enum PollReadType {
+    /// Corresponds to `wgpu::PollType::Poll`. This is best used with `FrameExecutor`s.
+    Poll,
+    /// Corresponds to `wgpu::PollType::Wait`. This is best used with `GateExecutor`s.
+    Wait(Option<Duration>)
+}
+
+impl From<PollReadType> for wgpu::PollType {
+    fn from(ty: PollReadType) -> Self {
+        match ty {
+            PollReadType::Poll => wgpu::PollType::Poll,
+            PollReadType::Wait(timeout) => wgpu::PollType::Wait { 
+                submission_index: None, 
+                timeout 
+            }
+        }
+    }
+}
+
 /// Represents the execution phase of gpu operations.
 pub trait GpuExecutor {
     type Error; 
 
-    /// Record and run all known gpu commands
+    /// Execute all known gpu commands and issue buffer read/write operations (if any)
     fn run(&mut self, context: &mut GpuContext) -> Result<(), Self::Error>;
 }
 
-/// Records and executes gpu commands.
+/// Records and executes gpu commands and maps buffer read/write operations. 
+/// 
+/// `FrameExecutor`s are best used for applications/programs that are driven by a main loop, such as games.
+/// 
+/// ### ErrorPolicies
+/// `run()` can return an error for many different reasons. The most common ones are due to a resource being unavailable because it's still pending.
+/// For this reason, you can set an `ErrorPolicy`, which determines when `run()` returns the error.
 /// 
 /// The default `ErrorPolicy` is `StopOnError`. When this policy is set, 
 /// command recording only begins once all commands pass dependency resolution.
 /// If `ErrorPolicy::ContinueOnError` is set, all commands that are ready are recorded,
 /// while the others are skipped. 
 /// 
-/// in either case, if any command failed dependency resolution, the first error encountered is returned.
+/// ### Polling and buffer read/write operations
+/// `FrameExecutor` can also be used for buffer read/writes. This is done internally through `wgpu::Buffer::map_async()`.
+/// You can set how the executor polls the device after reading operations are issued with `PollReadType`.
 /// 
-/// This is best used for applications/programs that are driven by a main loop, such as games.
+/// The default poll type for buffer reads is `PollReadType::Poll`. 
+/// With this set, it's not guaranteed that the read requests will occur this frame, 
+/// however they will occur eventually so long as the map operation is successful.
+///
+/// If you set the poll type to `PollReadType::Wait`, 
+/// `run()` will block the main thread until the gpu completes command execution 
+/// (after which read operations are guaranteed to have occurred), 
+/// or until a timeout occurs.
+/// 
+/// For write operations, the `FrameExecutor` blocks the main thread until writing is complete (only if there is any write requests). 
+/// This ensures that a map operation only occurs while the gpu is not active.
+/// 
+/// Polling in either case only occurs if there is at least one read/write request.
 pub struct FrameExecutor {
     commands: Vec<Box<dyn GpuCommand>>,
+    map_handler: BufferMapHandler,
+    poll_read: PollReadType,
     policy: ErrorPolicy,
 }
 
@@ -164,8 +135,27 @@ impl FrameExecutor {
     pub fn new() -> Self {
         Self {
             commands: Vec::new(),
+            map_handler: BufferMapHandler::new(),
+            poll_read: PollReadType::Poll,
             policy: ErrorPolicy::StopOnError,
         }
+    }
+
+    /// Set the error policy for the executor. The default is `ErrorPolicy::StopOnError`.
+    pub fn with_error_policy(mut self, policy: ErrorPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Set the poll type for this `FrameExecutor`.
+    pub fn with_poll_type(mut self, poll_type: PollReadType) -> Self {
+        self.set_poll_type(poll_type);
+        self
+    }
+
+    /// Set the poll type for this `FrameExecutor`.
+    pub fn set_poll_type(&mut self, poll_type: PollReadType) {
+        self.poll_read = poll_type;
     }
 
     /// Add a command to the executor.
@@ -183,28 +173,61 @@ impl FrameExecutor {
         self.commands.push(Box::new(cmd));
     }
 
+    /// Add a buffer read operation for the provided range.
+    /// 
+    /// `on_map` is called in `FrameExecutor::run()` only under these conditions:
+    /// - Command submission occurs (`wgpu::Queue::submit()` is called)
+    /// - Resolving the buffer and request verification is successful
+    /// - Mapping the buffer is successful.
+    pub fn with_buffer_read<F>(mut self, id: BufferId, range: Range<u64>, on_map: F) -> Self 
+    where F: FnOnce(&[u8]) + Send + 'static
+    {
+        self.add_buffer_read(id, range, on_map);
+        self
+    }
+
+    /// Add a buffer read operation for the provided range.
+    /// 
+    /// `on_map` is called in `FrameExecutor::run()` only under these conditions:
+    /// - Command submission occurs (`wgpu::Queue::submit()` is called)
+    /// - Resolving the buffer and request verification is successful
+    /// - Mapping the buffer is successful.
+    pub fn add_buffer_read<F>(&mut self, id: BufferId, range: Range<u64>, on_map: F) 
+    where F: FnOnce(&[u8]) + Send + 'static
+    {
+        self.map_handler.request_read(id, range, on_map);
+    }
+
     /// Creates a `FrameExecutor` and runs a single draw command with it.
-    pub fn render(draw_cmd: DrawCommand, context: &mut GpuContext) {
+    /// 
+    /// Returns the first error encountered if command resolution failed.
+    pub fn render(
+        draw_cmd: DrawCommand, 
+        context: &mut GpuContext
+    ) -> Result<(), FrameExecError> {
         let mut executor = FrameExecutor::new();
         executor.add_command(draw_cmd);
-        let _ = executor.run(context);
+        executor.run(context)
     }
 
     /// Creates a `FrameExecutor` and runs a single compute command with it.
-    pub fn dispatch(compute_cmd: ComputeCommand, context: &mut GpuContext) {
+    /// 
+    /// Returns the first error encountered if command resolution failed.
+    pub fn dispatch(
+        compute_cmd: ComputeCommand, 
+        context: &mut GpuContext
+    ) -> Result<(), FrameExecError> {
         let mut executor = FrameExecutor::new();
         executor.add_command(compute_cmd);
-        let _ = executor.run(context);
+        executor.run(context)
     }
 }
 
 impl GpuExecutor for FrameExecutor {
-    type Error = ResolveError;
+    type Error = FrameExecError;
 
-    fn run(&mut self, context: &mut GpuContext) -> Result<(), ResolveError> {
-        if self.commands.is_empty() { return Ok(()) }
-
-        let mut first_error = None;
+    fn run(&mut self, context: &mut GpuContext) -> Result<(), FrameExecError> {
+        let mut first_error = Ok(());
         let mut resolved_cmds = Vec::with_capacity(self.commands.len());
         
         for mut cmd in std::mem::take(&mut self.commands) {
@@ -212,8 +235,8 @@ impl GpuExecutor for FrameExecutor {
                 Err(e) => match self.policy {
                     ErrorPolicy::StopOnError => return Err(e),
                     ErrorPolicy::ContinueOnError => {
-                        if first_error.is_none() {
-                            first_error = Some(e);
+                        if first_error.is_ok() {
+                            first_error = Err(e);
                         }
                     }
                 },
@@ -221,29 +244,57 @@ impl GpuExecutor for FrameExecutor {
             }
         }
 
-        let mut encoder = context.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let gpu = context.gpu_handle();
+
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         for mut cmd in std::mem::take(&mut resolved_cmds) {
             cmd.record(&mut encoder, context);
         }
-        context.submit_recording(encoder.finish());
+        gpu.queue.submit([encoder.finish()]);
 
-        return match first_error {
-            Some(e) => Err(e),
-            None => Ok(())
-        }
+        match self.map_handler.read_buffers(context, self.poll_read) {
+            Err(e) => match self.policy {
+                ErrorPolicy::StopOnError => return Err(e.into()),
+                ErrorPolicy::ContinueOnError => {
+                    if first_error.is_ok() {
+                        first_error = Err(e.into())
+                    }
+                }
+            },
+            Ok(()) => {}
+        };
+
+        first_error
     }
 }
 
-/// Records and submits gpu commands.
+/// Records and submits gpu commands and maps buffer read/write operations. This is best used for applications/programs that aren't driven by a main loop.
 /// 
-/// If any command dependency is still pending, this waits a small duration, calls `sync()` on the context, and tries again.
-/// The default sync wait duration is 5 milliseconds.
+/// When `run()` is called, if any command dependency is still pending, this waits a small duration, calls `sync()` on the context, and tries again.
+/// The default wait duration is 5 milliseconds. If any command does not pass resolution, not including pending resources, 
+/// the first error encountered is immediately returned and no recordings are made or submitted.
 /// 
-/// If any command fails dependency resolution (not including pending dependencies), the first error encountered is immediately returned.
+/// ### Polling and buffer read/write operations
+/// `GateExecutor`s can also be used for buffer read/writes. This is done internally through `wgpu::Buffer::map_async()`.
+/// You can set how the executor polls the device after reading operations are issued with `PollReadType`.
 /// 
-/// This is best used for applications/programs that aren't driven by a main loop.
+/// The default poll type for buffer reads is `PollReadType::Wait`. 
+/// With this set, `run()` will block the main thread until the gpu completes command execution 
+/// (after which read operations are guaranteed to have occurred), 
+/// or until a timeout occurs.
+///
+/// If you set the poll type to `PollReadType::Poll`, it's not guaranteed that read operations will occur by the time `run()` finishes.
+/// Therefore only use this if you plan to run the program longer than the executor lives - this is uncommon for this executor's use case,
+/// so it's unlikely you will need to change it, but the option is there.
+/// 
+/// For write operations, the `GateExecutor` blocks the main thread until writing is complete (only if there is any write requests). 
+/// This ensures that a map operation only occurs while the gpu is not active.
+/// 
+/// Polling in either case only occurs if there is at least one read/write request.
 pub struct GateExecutor {
-    commands: Vec<Box<dyn GpuCommand>>,
+    commands: Vec<Option<Box<dyn GpuCommand>>>,
+    map_handler: BufferMapHandler,
+    poll_read: PollReadType,
     pending_wait: Duration,
 }
 
@@ -251,6 +302,8 @@ impl GateExecutor {
     pub fn new() -> Self {
         Self {
             commands: Vec::new(),
+            map_handler: BufferMapHandler::new(),
+            poll_read: PollReadType::Wait(Some(Duration::from_millis(100))),
             pending_wait: Duration::from_millis(5),
         }
     }
@@ -266,6 +319,17 @@ impl GateExecutor {
         self.pending_wait = timer;
     }
 
+    /// Set the poll type for this `GateExecutor`.
+    pub fn with_poll_type(mut self, poll_type: PollReadType) -> Self {
+        self.set_poll_type(poll_type);
+        self
+    }
+
+    /// Set the poll type for this `GateExecutor`.
+    pub fn set_poll_type(&mut self, poll_type: PollReadType) {
+        self.poll_read = poll_type;
+    }
+
     /// Add a command to the executor. 
     /// 
     /// Commands are executed in the order they are added. This is identical to how `wgpu::CommandBuffer`s are handled when passed into `Queue::submit()`.
@@ -278,23 +342,42 @@ impl GateExecutor {
     /// 
     /// Commands are executed in the order they are added. This is identical to how `wgpu::CommandBuffer`s are handled when passed into `Queue::submit()`.
     fn add_command(&mut self, cmd: impl GpuCommand + 'static) {
-        self.commands.push(Box::new(cmd));
+        self.commands.push(Some(Box::new(cmd)));
+    }
+
+    /// Add a buffer read operation for the provided range.
+    /// 
+    /// `on_map` is called in `GateExecutor::run()` only under these conditions:
+    /// - Command submission occurs (`wgpu::Queue::submit()` is called)
+    /// - Resolving the buffer and request verification is successful
+    /// - Mapping the buffer is successful.
+    pub fn with_buffer_read<F>(mut self, id: BufferId, range: Range<u64>, on_map: F) -> Self 
+    where F: FnOnce(&[u8]) + Send + 'static
+    {
+        self.add_buffer_read(id, range, on_map);
+        self
+    }
+
+    /// Add a buffer read operation for the provided range.
+    /// 
+    /// `on_map` is called in `GateExecutor::run()` only under these conditions:
+    /// - Command submission occurs (`wgpu::Queue::submit()` is called)
+    /// - Resolving the buffer and request verification is successful
+    /// - Mapping the buffer is successful.
+    pub fn add_buffer_read<F>(&mut self, id: BufferId, range: Range<u64>, on_map: F) 
+    where F: FnOnce(&[u8]) + Send + 'static
+    {
+        self.map_handler.request_read(id, range, on_map);
     }
 }
 
 impl GpuExecutor for GateExecutor {
-    type Error = GateError;
+    type Error = GateExecError;
 
-    fn run(&mut self, context: &mut GpuContext) -> Result<(), GateError> {
-        if self.commands.is_empty() { return Ok(()) }
-
-        let mut resolved_cmds = Vec::with_capacity(self.commands.len());
+    fn run(&mut self, context: &mut GpuContext) -> Result<(), GateExecError> {
+        let mut resolved_cmds = Vec::new();
         resolved_cmds.resize_with(self.commands.len(), || None);
-        
-        let mut pending_cmds: Vec<Option<_>> = std::mem::take(&mut self.commands)
-            .into_iter()
-            .map(Some)
-            .collect();
+        let mut pending_cmds = std::mem::take(&mut self.commands);
 
         while resolved_cmds.iter().any(Option::is_none) {
             let mut any_pending = false;
@@ -321,14 +404,16 @@ impl GpuExecutor for GateExecutor {
             }
         }
         
-        let mut encoder = context.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let gpu = context.gpu_handle();
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         for cmd in resolved_cmds {
             if let Some(mut cmd) = cmd {
                 cmd.record(&mut encoder, context);
             }
         }
-        
-        context.submit_recording(encoder.finish());
+        gpu.queue.submit([encoder.finish()]);
+
+        self.map_handler.read_buffers(context, self.poll_read)?;
 
         Ok(())
     }

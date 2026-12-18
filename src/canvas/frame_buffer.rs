@@ -21,7 +21,7 @@ impl FrameBuffer {
     pub(crate) fn resize(&mut self, width: u32, height: u32, context: &GpuContext) {
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&context.gpu.device, &self.config);
+        self.surface.configure(&context.gpu_handle().device, &self.config);
 
         for atm in self.attachments.values_mut() {
             atm.resize(width, height, context);

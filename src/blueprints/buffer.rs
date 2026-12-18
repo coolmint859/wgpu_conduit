@@ -227,25 +227,31 @@ impl GpuResource for BufferBlueprint {
 pub mod buffer_utils {
     use crate::Serializable;
 
-    /// Pads `data` with 0s to align the length to a multiple of `alignment`
-    pub fn pad_bytes(mut data: Vec<u8>, alignment: usize) -> Vec<u8> {
-        let remainder = data.len() % alignment;
+    /// Pads `bytes` with 0s to align the length to a multiple of `alignment`
+    pub fn pad_bytes(mut bytes: Vec<u8>, alignment: usize) -> Vec<u8> {
+        let remainder = bytes.len() % alignment;
         if remainder > 0 {
             let padding = alignment - remainder;
-            data.resize(data.len() + padding, 0u8);
+            bytes.resize(bytes.len() + padding, 0u8);
         }
 
-        data
+        bytes
     }
 
-    /// Rounds `value` to the nearest multiple of `alignment`.
-    pub fn align(mut value: u64, alignment: u64) -> u64 {
+    /// Rounds `value` up to the nearest multiple of `alignment`.
+    pub fn align_up(mut value: u64, alignment: u64) -> u64 {
         let remainder = value % alignment;
         if remainder > 0 {
             let padding = alignment - remainder;
             value += padding;
         }
 
+        value
+    }
+
+    /// Rounds `value` down to the nearest multiple of `alignment`.
+    pub fn align_down(mut value: u64, alignment: u64) -> u64 {
+        value -= value % alignment;
         value
     }
 

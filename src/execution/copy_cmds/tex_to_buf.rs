@@ -1,4 +1,4 @@
-use crate::{BufferId, CopyError, GpuCommand, GpuContext, ResolveError, TextureDimensions, TextureId, cmd_utils, texture_utils};
+use crate::{BufferId, CopyError, GpuCommand, GpuContext, FrameExecError, TextureDimensions, TextureId, cmd_utils, texture_utils};
 
 #[derive(Debug)]
 struct ResolvedTextureToBuffer {
@@ -38,9 +38,11 @@ impl CopyTextureToBufferCommand {
 }
 
 impl GpuCommand for CopyTextureToBufferCommand {
-    fn resolve(&mut self, context: &mut GpuContext) -> Result<(), ResolveError> {
-        let texture = cmd_utils::fetch_copy_texture(context, &self.tex_id)?;
-        let buffer = cmd_utils::fetch_copy_buffer(context, &self.buf_id)?;
+    fn resolve(&mut self, context: &mut GpuContext) -> Result<(), FrameExecError> {
+        self.resolved = None; // reset to None in case resolution fails.
+
+        let texture = cmd_utils::resolve_copy_texture(context, &self.tex_id)?;
+        let buffer = cmd_utils::resolve_copy_buffer(context, &self.buf_id)?;
 
         // ensure provided dimensions are correct size
         let dim_too_small = self.dimensions.width == 0 || self.dimensions.height == 0;
